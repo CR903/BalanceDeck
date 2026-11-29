@@ -55,7 +55,7 @@ export default {
     await ctx.session.hook(V2_CONTEXT_HOOK, async (event) => {
       try {
         if (isTrellisSubagent(event)) {
-          debugLog("session", "Skipping trellis subagent turn:", event?.agent)
+          debugLog("session", "Skipping crellis subagent turn:", event?.agent)
           return
         }
 
@@ -95,7 +95,6 @@ export default {
         if (hasAssistantMessageV2(messages)) {
           context = stripFirstReplyNotice(context)
         }
-
         debugLog("session", "Built context, length:", context.length)
         prependTextToUserMessageV2(messages, context)
       } catch (error) {
@@ -103,7 +102,6 @@ export default {
           "session",
           "Error in context hook:",
           error instanceof Error ? error.message : String(error),
-          error instanceof Error ? error.stack : "",
         )
       }
     })

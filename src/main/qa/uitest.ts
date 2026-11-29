@@ -450,6 +450,72 @@ export async function runUiTest(
     'no-grid'
   )
 
+  /**
+   * 详情页「用量趋势」区的一次性探针（10-07-detail-predict-trim-heatmap 遗留收口）。
+   *
+   * ⚠ 选择器以**实际代码**为准，不照设计稿臆造。设计稿 R4 写的是「日历网格」，但
+   *   2026-10-11 的重构把它换成了「窗口驱动的柱状序列」——`.trend-cell` / `.trend-head`
+   *   在全仓零命中（**它们从来没被写出来过**）。真实 DOM 是：
+   *     `.trend[data-window][data-bucket]`（TrendChart.tsx:58）
+   *     `.trend-chart`（SVG，:60）/ `.trend-axis`（:66）/ `.trend-bar`（`.peak` = 峰值柱，:77）
+   *     `.trend-records` + `-head` + `-row` + `-date/-used/-tokens/-req`（:125-143）
+   *     `.trend-switch` / `.trend-switch-group` / `.trend-chip`（`.on` = 当前窗口，:217-223）
+   *   样式出处：skins.css:1135-1218。
+   *
+   * 返回值必须是**可结构化克隆**的纯数据（本文件的老坑：里面塞函数会让
+   * executeJavaScript 的结果无法回传）。
+   */
+  const trendProbeJs = (): string => `(() => {
+    const root = document.querySelector('.card.detail')
+    if (!root) return JSON.stringify({ err: 'no-detail' })
+    const host = root.querySelector('.trend')
+    const chart = root.querySelector('.trend-chart')
+    const bars = [...root.querySelectorAll('.trend-bar')]
+    const recs = root.querySelector('.trend-records')
+    const chipOn = [...root.querySelectorAll('.trend-chip')].filter(b => b.classList.contains('on'))
+    const sec = [...root.querySelectorAll('.section')]
+      .find(s => (s.querySelector('.section-title')?.textContent || '').includes('用量趋势'))
+    const barRect = bars.length ? bars[0].getBoundingClientRect() : null
+    const chartRect = chart ? chart.getBoundingClientRect() : null
+    const cs = recs ? getComputedStyle(recs) : null
+    return JSON.stringify({
+      brand: root.querySelector('.brand')?.textContent || '',
+      kind: root.querySelector('.kind-tag')?.textContent || '',
+      hasHost: host !== null,
+      hasChart: chart !== null,
+      win: host ? host.getAttribute('data-window') : null,
+      bucket: host ? host.getAttribute('data-bucket') : null,
+      source: sec ? (sec.querySelector('.section-title .tag')?.textContent || '') : '',
+      chips: [...root.querySelectorAll('.trend-chip')].map(b => b.textContent.trim()),
+      chipOn: chipOn.length === 1 ? chipOn[0].textContent.trim() : '',
+      bars: bars.length,
+      peaks: root.querySelectorAll('.trend-bar.peak').length,
+      fills: [...new Set(bars.map(b => getComputedStyle(b).fill))],
+      barW: barRect ? +barRect.width.toFixed(2) : null,
+      barH: barRect ? +barRect.height.toFixed(2) : null,
+      chartW: chartRect ? +chartRect.width.toFixed(2) : null,
+      chartH: chartRect ? +chartRect.height.toFixed(2) : null,
+      recMaxH: cs ? cs.maxHeight : null,
+      recH: recs ? recs.offsetHeight : null,
+      recScrollH: recs ? recs.scrollHeight : null,
+      recRows: root.querySelectorAll('.trend-records-row').length
+    })
+  })()`
+  /** 探针结果 → 一行几何摘要（`--uitest` 的 JSON 里能直接读，不用再去解析整块） */
+  const trendGeomOf = (p: Record<string, unknown>): string =>
+    `win=${p.win}/${p.bucket} chart=${p.chartW}x${p.chartH} bar=${p.barW}x${p.barH} bars=${p.bars} peak=${p.peaks} recs=${p.recRows} maxH=${p.recMaxH} h=${p.recH} scrollH=${p.recScrollH}`
+
+  // 「第一张卡是谁」——`--shots` 走查拍详情页点的就是它（shots.ts:51 的
+  // `document.querySelector('.pcard')`）。2-detail 截图里没有任何绿色系色块，先看
+  // 它打开的到底是哪一类：**余额类按设计不发趋势 IPC**，图上本来就不该有柱。
+  r.trendFirstCard = String(
+    await exec(`(() => {
+      const c = document.querySelector('.pcard')
+      if (!c) return 'none'
+      return (c.dataset.cardId || '?') + '/' + (c.className.includes('plan') ? 'plan' : 'balance')
+    })()`)
+  )
+
   // 卡片点击 → 详情（div 卡片：onClick 打开）
   const hasCard = (await exec("!!document.querySelector('[data-card-id]')")) as boolean
   if (hasCard) {
@@ -510,6 +576,11 @@ export async function runUiTest(
           : 'fail'
     }
     r.trendBars = String(ci.bars ?? -1)
+    // 实测留档（**只诊断不判红**）：这一屏（真实数据）的趋势区到底是什么态 ——
+    // 它回答「2-detail 截图里有没有渲染出趋势区」这个遗留问题。不做判断是对的：
+    // 真实数据落在哪一支由用户的用量决定（余额类 / 本机采样算不出增量都会让整块
+    // 返回 null），拿它判红就是把用户的用量当成缺陷。
+    r.trendRealProbe = String(await exec(trendProbeJs()))
 
     // ── 余额块（AC9）───────────────────────────────────────────────────────
     // 两态都可判：详情页开的是 opencode 时，`.credit-row` 的有/无必须与快照
@@ -568,6 +639,159 @@ export async function runUiTest(
     r.trendSource = 'skipped:no-card'
     r.creditRow = 'skipped:no-card'
     r.detailRefreshSpin = 'skipped:no-card'
+    r.trendRealProbe = 'skipped:no-card'
+  }
+
+  // ── 详情页趋势区的**结构**断言（10-07-detail-predict-trim-heatmap 遗留收口）────
+  //
+  // 为什么不跟上面那条「真实数据」断言合并：趋势区**可以合法地不渲染** —— 余额类没有
+  //   窗口（DetailView 压根不发那次 IPC）、套餐类但本机采样算不出增量（首桶无基准 →
+  //   所有桶 cost = null → `hasKnownCost` 为假）时，整块返回 null，界面上什么都没有。
+  //   真实数据落在哪一支由用户的用量决定，拿它当结构断言的前提 = 一条「有时绿、有时
+  //   不判」的门（本仓最贵的假绿形态）。
+  // 所以这一段**自推夹具**，走官方序列（`seriesByWindow`）这条与网络、与本机历史都
+  //   无关的路径：三个窗口各给一条序列 → 切换控件 / 柱 / 记录表全部必然在位。
+  //   顺带把「切窗口时粒度跟着换」也钉住（5 小时 = 小时桶、本周/本月 = 日桶）。
+  //
+  // ⚠ 夹具推完必须把真实快照**原样推回**：后面的托盘等级 / 余额卡 / 窗口胶囊断言全都
+  //   依赖真实数据（与 1216 行 savedSnapshots 同一纪律）。
+  {
+    /**
+     * 官方序列夹具。末桶是**唯一**最大值 → 恰好一根 `.trend-bar.peak`；普通柱与峰值柱
+     * 同时在场上，色值断言才有对象可比（只有一种 fill 时「色值不同」是恒假的）。
+     */
+    const trendBuckets = (gran: 'hour' | 'day', n: number): Record<string, unknown>[] =>
+      Array.from({ length: n }, (_, i) => ({
+        t: new Date(Date.now() - (n - 1 - i) * (gran === 'hour' ? 3_600_000 : 86_400_000)).toISOString(),
+        bucket: gran,
+        cost: i === n - 1 ? 4.2 : 0.5 + i * 0.1,
+        tokens: i === n - 1 ? 120_000 : 30_000,
+        requests: i === n - 1 ? 42 : 7
+      }))
+    const FIX_TREND = [
+      {
+        ...planFix('fix-trend', 'Fix 趋势', [
+          { name: '5 小时', used: 4.8, limit: 12, unit: 'usd', percent: 40 },
+          { name: '本周', used: 12, limit: 30, unit: 'usd', percent: 40 },
+          { name: '本月', used: 24, limit: 60, unit: 'usd', percent: 40 }
+        ]),
+        seriesByWindow: {
+          '5 小时': trendBuckets('hour', 8),
+          本周: trendBuckets('day', 10),
+          本月: trendBuckets('day', 12)
+        }
+      }
+    ]
+    const realSnaps = (await exec('window.api.getState().then(s=>s.snapshots)')) as unknown[]
+    // 先等在飞的采集轮放完再注入：它落在注入之后会把夹具冲掉（见 waitCollectIdle 的注释）
+    await waitCollectIdle()
+    await pushFix(FIX_TREND)
+    const fixCard = await pollCheck("!!document.querySelector('[data-card-id=\"fix-trend\"]')", {
+      budgetMs: 4000
+    })
+    if (!fixCard.ok) {
+      r.trendHost = 'fail:no-fixture-card'
+      r.trendChips = 'skipped:no-fixture-card'
+      r.trendRecords = 'skipped:no-fixture-card'
+      r.trendBarColors = 'skipped:no-fixture-card'
+      r.trendFixtureProbe = 'skipped:no-fixture-card'
+      r.trendGeom = 'skipped:no-fixture-card'
+    } else {
+      await exec("document.querySelector('[data-card-id=\"fix-trend\"]')?.click()")
+      // ① 区块在位 + 属性取值合法：`data-window` 是已知窗口枚举，`data-bucket` 必须与
+      //    该窗口的粒度**一致**（那张映射表的唯一出处是 seriesView.ts:26-30）。
+      //    这一条同时排除了「该窗口暂无用量」那条空壳分支 —— 它渲染的 `.trend` 没有
+      //    `data-window`，`getAttribute` 返回 null，直接被判假。
+      r.trendHost = await pollAssert(
+        `(() => {
+          const h = document.querySelector('.card.detail .trend')
+          if (!h) return false
+          const w = h.getAttribute('data-window')
+          const g = h.getAttribute('data-bucket')
+          if (!['5 小时', '本周', '本月'].includes(w)) return false
+          if (g !== 'hour' && g !== 'day') return false
+          return g === (w === '5 小时' ? 'hour' : 'day')
+        })()`,
+        'no-trend-host',
+        { budgetMs: 3000 }
+      )
+      // ② 记录表结构：表头四列 + 至少一行 + 每行四列齐全。列名逐列判（不是「有表就行」）——
+      //    `.trend-records-date/-used/-tokens/-req` 少一个都会让「这行在说什么」无从判断。
+      r.trendRecords = await pollAssert(
+        `(() => {
+          const t = document.querySelector('.card.detail .trend-records')
+          if (!t) return false
+          const head = t.querySelector('.trend-records-head')
+          const cols = head ? head.querySelectorAll('[role=columnheader]').length : 0
+          const rows = [...t.querySelectorAll('.trend-records-row')]
+          if (cols !== 4 || rows.length === 0) return false
+          return rows.every(r => r.querySelector('.trend-records-date')
+            && r.querySelector('.trend-records-used')
+            && r.querySelector('.trend-records-tokens')
+            && r.querySelector('.trend-records-req'))
+        })()`,
+        'no-records',
+        { budgetMs: 2000 }
+      )
+      // ③ 色值**机械可分辨**：普通柱与峰值柱的 computed fill 必须不同，且场上至少两种 fill。
+      //    ⚠ 这**只**验证「两条 CSS 规则没有塌成同一条」。「人眼是否看得出差别」不是本任务
+      //      能判的（实测：两者 RGB 只差个位数、亮度差约 3，真正拉开的是 alpha 0.77 vs 1
+      //      —— 见 trendBarColorList 的实测值，感知结论留给用户走查）。
+      r.trendBarColors = await pollAssert(
+        `(() => {
+          const bars = [...document.querySelectorAll('.card.detail .trend-bar')]
+          if (bars.length < 2) return false
+          const normal = bars.filter(b => !b.classList.contains('peak')).map(b => getComputedStyle(b).fill)
+          const peak = bars.filter(b => b.classList.contains('peak')).map(b => getComputedStyle(b).fill)
+          if (normal.length === 0 || peak.length === 0) return false
+          return new Set([...normal, ...peak]).size >= 2 && !normal.includes(peak[0])
+        })()`,
+        'bar-colors',
+        { budgetMs: 2000 }
+      )
+      // ④ 实测几何留档（诊断，不判红 —— 尺寸是设计走查的输入，不是对错）
+      const pre = JSON.parse(String(await exec(trendProbeJs())) || '{}') as Record<string, unknown>
+      r.trendFixtureProbe = JSON.stringify(pre)
+      r.trendBarColorList = JSON.stringify(pre.fills ?? [])
+      // ⑤ 窗口切换：点一个**不是当前**的 chip → `.on` 迁移 + `data-window` 跟着变。
+      //    `.on` 必须**恰好一个**：两个都亮 = 用户读不出当前在看哪个窗口。
+      const preChips = (pre.chips ?? []) as string[]
+      const preOn = String(pre.chipOn ?? '')
+      const target = preChips.find((n) => n !== preOn)
+      r.trendChipsPre = `chips=${JSON.stringify(preChips)} on=${preOn} win=${String(pre.win)} bucket=${String(pre.bucket)}`
+      if (!target) {
+        r.trendChips = 'fail:no-second-chip'
+      } else {
+        await exec(
+          `[...document.querySelectorAll('.trend-chip')].find(b=>b.textContent.trim()===${JSON.stringify(target)})?.click()`
+        )
+        r.trendChips = await pollAssert(
+          `(() => {
+            const h = document.querySelector('.card.detail .trend')
+            if (!h) return false
+            const on = [...document.querySelectorAll('.trend-chip')].filter(b => b.classList.contains('on'))
+            const w = h.getAttribute('data-window')
+            const g = h.getAttribute('data-bucket')
+            return on.length === 1 && on[0].textContent.trim() === ${JSON.stringify(target)}
+              && w === ${JSON.stringify(target)} && w !== ${JSON.stringify(preOn)}
+              && g === (w === '5 小时' ? 'hour' : 'day')
+          })()`,
+          'chip-switch',
+          { budgetMs: 2000 }
+        )
+      }
+      const post = JSON.parse(String(await exec(trendProbeJs())) || '{}') as Record<string, unknown>
+      r.trendGeom = `pre[${trendGeomOf(pre)}] post[${trendGeomOf(post)}]`
+    }
+    // 还原：真实快照推回 + 回卡片视图（后面的 footerBtns / 收起断言依赖它们）
+    await exec("[...document.querySelectorAll('.icon-btn')].find(b=>b.title==='返回')?.click()")
+    await sleep(200)
+    await pushFix(realSnaps)
+    r.trendRestore = await pollAssert(
+      "!!document.querySelector('.pcard-grid') || !!document.querySelector('.empty-state')",
+      'no-grid-after-restore',
+      { budgetMs: 3000 }
+    )
   }
 
   // 收起（底部按钮区）

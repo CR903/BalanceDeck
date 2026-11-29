@@ -317,7 +317,7 @@ ${originalPrompt}
 
 1. **Get changes** - Run \`git diff --name-only\` and \`git diff\`
 2. **Check against specs** - Check item by item
-3. **Self-fix** - Fix issues directly, don't just report
+3. **Self-fix** - Fix issues yourself, don't just report
 4. **Run verification** - Run lint and typecheck
 
 ## Important Constraints
@@ -392,8 +392,8 @@ function isWindowsPosixShell(env = process.env) {
   return /^(bash|sh|zsh)(\.exe)?$/.test(shell)
 }
 
-function buildTrellisContextPrefix(contextKey, hostPlatform = process.platform, env = process.env) {
-  if (hostPlatform === "win32" && !isWindowsPosixShell(env)) {
+function buildTrellisContextPrefix(contextKey) {
+  if (process.platform === "win32" && !isWindowsPosixShell()) {
     return `$env:TRELLIS_CONTEXT_ID = ${powershellQuote(contextKey)}; `
   }
 

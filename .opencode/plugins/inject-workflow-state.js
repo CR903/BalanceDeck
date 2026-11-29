@@ -2,18 +2,18 @@
 /**
  * Trellis Workflow State Injection Plugin
  *
- * Per-turn UserPromptSubmit equivalent for OpenCode.
+ * Per-turn UserPromptSubmit equivalent for OpenCode V2.
  *
  * On every model request, inject a short <workflow-state> breadcrumb
- * into the in-memory copy of the latest user message via
- * `ctx.session.hook("context", ...)`. The V2 hook receives a per-dispatch
- * working copy, so stored history and the TUI are not modified
- * (issue #553). Breadcrumb text is pulled exclusively from the project's
- * workflow.md [workflow-state:STATUS] tag blocks — workflow.md is the
- * single source of truth. There are no fallback tables in this plugin:
- * when workflow.md is missing or a tag is absent, the breadcrumb degrades
- * to a generic "Refer to workflow.md for current step." line so users see
- * (and fix) the broken state instead of the plugin silently masking it.
+ * into the per-dispatch working copy of the prompt via
+ * `ctx.session.hook("context", ...)`. Stored history and the TUI
+ * are not modified (issue #553). Breadcrumb text is pulled exclusively
+ * from the project's workflow.md [workflow-state:STATUS] tag blocks —
+ * workflow.md is the single source of truth. There are no fallback
+ * tables in this plugin: when workflow.md is missing or a tag is
+ * absent, the breadcrumb degrades to a generic
+ * "Refer to workflow.md for current step." line so users see (and fix)
+ * the broken state instead of the plugin silently masking it.
  *
  * Silently skips when:
  *   - No .trellis/ directory
@@ -221,6 +221,8 @@ export default {
         const messages = event?.messages
         if (!Array.isArray(messages)) return
 
+        // Per-dispatch dedup: the V2 `context` hook can fire several times per
+        // turn over a reused messages array, so re-injection must be skipped.
         if (messageAlreadyHasMarkerV2(messages, BREADCRUMB_MARKER)) {
           debugLog("workflow-state", "Skipping - breadcrumb already present this turn")
           return
