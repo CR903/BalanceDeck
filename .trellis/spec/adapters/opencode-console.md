@@ -26,8 +26,10 @@ ORGS_PATH             // '/api/orgs'
 GO_STATUS_PATH        // '/api/go/status'        ← 配额窗口（meter 带 startsAt）
 BILLING_STATUS_PATH   // '/api/billing/status'   ← 额外可用额度/余额（v2 已接线，只读展示）
 USAGE_SUMMARY_PATH    // '/api/usage/summary'    ← 不是窗口源！仅授权探针
-USAGE_COST_BY_DAY_PATH// '/api/usage/cost-by-day' ← 用量时序（趋势区数据源，唯一保留的用量端点）
-// ⚠ USAGE_MODELS_PATH 已于 2026-11-29 删除 —— 服务端拿不到按订阅周期的每模型明细
+USAGE_COST_BY_DAY_PATH// '/api/usage/cost-by-day' ← 用量时序（趋势区数据源）
+USAGE_MODELS_PATH     // '/api/usage/models'      ← 每模型 24h/7d/30d 聚合（本机未就绪时兜底）
+USAGE_EXPORT_PATH     // '/api/v2/usage/export'   ← CSV 导出（day×user×model，range=7d|30d|90d，session cookie 可用）
+REQUEST_LOGS_PATH     // '/api/request-logs'      ← 单请求日志（since/until ms，limit≤100，cursor 分页）
 ORG_ID_HEADER         // 'x-org-id'
 USAGE_UNIT_SCALE      // 1e8  → 1 USD = 1e8 microcents
 METER_FIELDS          // { fiveHour:'rolling', week:'weekly', month:'monthly' }
@@ -35,7 +37,14 @@ PERIOD_END_RESET_FIELDS // Set(['month'])   ← month 的 reset 回落 endsAt、
 SERIES_RANGES         // { weekly:'7d', monthly:'30d' }  ← 周/月时序 range 全量，**不带 since**
 SERIES_RANGE_ROLLING  // '24h'  ← 仅 rolling 时序用 range=24h + since=<fiveHour.startsAt>
 COST_BUCKETS          // { hour:'hour', day:'day' }  → 窗口 rolling=hour，周/月=day
-// ⚠ MODELS_RANGES / MODELS_RANGE_ROLLING / MODELS_PAGE_SIZE 已随 models 链路一并删除
+MODELS_RANGES         // = SERIES_RANGES（models 兜底共用 range 表）
+MODELS_RANGE_ROLLING  // '24h'
+MODELS_PAGE_SIZE      // 50
+
+// 订阅周期明细数据源（2026-11-29 定案）：
+//   周/月 → usage-export?range=90d CSV（一次拿全量，按 UTC day 裁周期，含起点日整天）
+//   5h   → request-logs?since&until&category=inference&limit≤100（精确 ms，量小 1–2 页）
+//   ⚠ usage/models 只给 24h/7d/30d 聚合，since 钳制 48h，拿不到按订阅周期每模型明细。
 
 buildConsoleHeaders(cookie: string, orgId?: string | null): Record<string, string>
 findOrgId(text: string): string | null
@@ -43,7 +52,7 @@ classifyConsoleStatus(status: number): 'unauthorized' | 'forbidden' | null
 consoleAuthMessage(kind): string | null
 ```
 
-三个能单测的纯解析/派生函数（全部有真实 fixture）：
+能单测的纯解析/派生函数（全部有真实 fixture）：
 
 ```ts
 // src/main/adapters/opencode-cookie.ts
@@ -62,13 +71,26 @@ seriesByWindowOf(details, windows: SeriesWindowBound[]): Record<string, UsageBuc
 //   保留与 `[startAt, resetAt)` 相交的桶（`startAt` 缺 → `resetAt - spanMs` 反推）；
 //   空数组保留 key、缺失不产出 key
 fetchConsoleDetails(wid, cookie, starts: ConsoleWindowStarts): ConsoleDetails | null
-//   ConsoleDetails = { series?: Partial<Record<'rolling'|'weekly'|'monthly', UsageBucket[]>> }
-//   ⚠ 2026-11-29 起**无 models 字段**；规则：**key 不存在 = 抓取失败**（渲染层用本机）；
-//      key 存在但空数组 = 官方确认该窗口无用量。
+//   ConsoleDetails = { models?, series?, exportRows?: ExportRow[], rollingLogs?: LogRow[] }
+//   规则：**key/字段 undefined = 抓取失败**（渲染层服务端列显示「—」）；
+//      **数组（含空）= 服务端确认无用量**（渲染层显示空表）。两者严格区分，不混淆。
 
-// src/main/adapters/local-period.ts（每模型明细的唯一来源）
+// src/main/adapters/local-period.ts（本机对照源；服务端为模型集合权威）
 modelRowsInPeriod(stats: LocalStats | null, sinceMs: number, nowMs: number, topN = 6): ProviderModelRow[]
 //   本机 pts 按 `[sinceMs, nowMs)` 左闭右开裁切后按 model 聚合，source='local'；空 → []
+
+// src/main/adapters/usage-export.ts（服务端周期明细的解析与聚合；2026-11-29 新增）
+parseUsageExportCsv(csv: string): ExportRow[]
+//   day(UTC)×user×provider×model CSV，坏行跳过；cost_usd 优先、回退 cost_micro_cents/1e8；空→[]
+parseRequestLogs(body: unknown): LogRow[]
+//   items[].startedAt(model/cost/tokens)，cost 为 microcents→USD；坏 t/model 跳过
+aggregateExportByWindow(rows, dayStart, dayEndExclusive): ServerModelRow[]
+//   UTC 日字符串比较 [dayStart, dayEnd)，**含起点日整天**（用户裁定）；按 model 聚合，按 cost 降序
+aggregateLogsByWindow(rows, sinceMs, untilMs): ServerModelRow[]
+//   [sinceMs, untilMs) 毫秒精确（5h 窗口用），请求数按条计
+mergeDualModels(server, local): ProviderModelRow[]
+//   模型集合**以 server 为准**（本机独有的不补入）；每行带 localCost/localRequests
+//   附加字段（本机没有该模型 → 0）；server 空 → []
 
 // src/renderer/src/seriesView.ts
 localSeriesNodes(points, windowName, now, bound?: SeriesWindowBound): SeriesNode[]  // 有 startAt 按周期裁，否则退回 30d

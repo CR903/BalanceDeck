@@ -1305,12 +1305,34 @@ textarea {
   flex-direction: column;
   animation: card-in 220ms var(--ease) both;
 }
-/* 每模型明细的来源/周期标注（2026-11-29 起为本机按窗口周期聚合） */
+/* 每模型明细的来源/周期标注（2026-11-29 起服务端为准 + 本机对照双口径） */
 .wmodels-scope {
   font-size: 10px;
   color: var(--fg-faint);
   line-height: 1.4;
   margin-bottom: 4px;
+}
+/* 双口径表：模型 / 服务端用量 / 本机用量 / 请求(服务端) / 请求(本机) */
+.wmodels-head.dual,
+.wmodels-row.dual {
+  grid-template-columns: 1fr auto auto 44px 44px;
+}
+.wmodels-srv,
+.wmodels-local {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.wmodels-srv {
+  color: var(--fg);
+}
+.wmodels-local {
+  color: var(--fg-faint);
+}
+.wmodels-empty {
+  font-size: 11px;
+  color: var(--fg-faint);
+  text-align: center;
+  padding: 14px 8px;
 }
 .wmodels-head,
 .wmodels-row {
@@ -1337,94 +1359,11 @@ textarea {
   text-overflow: ellipsis;
   color: var(--fg-dim);
 }
-.wmodels-amount {
-  font-variant-numeric: tabular-nums;
-  color: var(--fg);
-  text-align: right;
-}
 .wmodels-req,
 .wmodels-reqv {
   text-align: right;
   font-variant-numeric: tabular-nums;
   color: var(--fg-faint);
-}
-.wmodels-pct,
-.wmodels-pctv {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  color: var(--fg-faint);
-}
-.wmodels-pctv {
-  color: var(--fg-dim);
-  font-weight: 600;
-}
-.wmodels-note {
-  margin-top: 6px;
-  font-size: 10px;
-  color: var(--fg-faint);
-  line-height: 1.5;
-  word-break: break-word;
-}
-
-.model-list {
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  overflow: hidden;
-}
-.model-empty {
-  font-size: 11px;
-  color: var(--fg-faint);
-  text-align: center;
-  padding: 16px 8px;
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  border: 1px solid var(--border);
-}
-.model-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  font-size: 12px;
-}
-.model-row + .model-row {
-  border-top: 1px solid var(--border);
-}
-.model-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--fg);
-}
-.model-amount {
-  flex: 0 0 auto;
-  font-variant-numeric: tabular-nums;
-  color: var(--fg);
-  text-align: right;
-}
-.model-quota {
-  color: var(--fg-faint);
-}
-.model-pct {
-  flex: 0 0 auto;
-  min-width: 42px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  color: var(--fg-dim);
-}
-.model-tokens {
-  flex: 0 0 auto;
-  min-width: 66px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  color: var(--fg-faint);
-  font-size: 11px;
 }
 
 .meta {

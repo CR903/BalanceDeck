@@ -11,6 +11,10 @@
 
 ## troubleshooting
 
+| 文档 | 说明 | 来源 |
+|------|------|------|
+| [opencode-request-logs-cost-field.md](troubleshooting/opencode-request-logs-cost-field.md) | opencode request-logs 的成本字段是 cost（USD）而非 costMicroCents：字段名必须 live 核实，测试夹具照抄错误字段名会让守卫一起瞎 | docs/daily/2026-11/2026-11-29_detail-window-dual-source.md |
+
 | 知识 | 一句话 |
 |---|---|
 | [scheduler-watchdog](troubleshooting/scheduler-watchdog.md) | 永不 settle 的 await = 调度权永久丢失：要有轮次预算 + 轮次号失效，`AbortController` 兜不住建连前挂起；收尾回调抛异常同样会杀死循环；`current(epoch)` 闸门必须与写入同处一个同步块（中间有 `await` 即 TOCTOU） |

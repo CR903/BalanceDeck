@@ -265,5 +265,23 @@
       "docs/knowledge/main/troubleshooting/opencode-usage-cycle-scope.md"
     ],
     "hint": "opencode 控制台 usage/models 只给 24h/7d/30d 且 since 被钳到约 48h，无法按订阅周期取每模型明细；改用本机 db 按窗口 startAt 聚合，并标本机来源；服务端与本机口径不同要并列不要合并"
+  },
+  "parseUsageExportCsv": {
+    "docs": [
+      "docs/knowledge/main/troubleshooting/opencode-request-logs-cost-field.md"
+    ],
+    "hint": "opencode request-logs 的成本字段是 cost（USD）而非 costMicroCents：字段名必须 live 核实，测试夹具照抄错误字段名会让守卫一起瞎"
+  },
+  "parseRequestLogs": {
+    "docs": [
+      "docs/knowledge/main/troubleshooting/opencode-request-logs-cost-field.md"
+    ],
+    "hint": "opencode request-logs 的成本字段是 cost（USD）而非 costMicroCents：字段名必须 live 核实，测试夹具照抄错误字段名会让守卫一起瞎"
+  },
+  "aggregateExportByWindow": {
+    "docs": [
+      "docs/knowledge/main/troubleshooting/opencode-request-logs-cost-field.md"
+    ],
+    "hint": "opencode request-logs 的成本字段是 cost（USD）而非 costMicroCents：字段名必须 live 核实，测试夹具照抄错误字段名会让守卫一起瞎"
   }
 }

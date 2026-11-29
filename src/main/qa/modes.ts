@@ -132,10 +132,13 @@ export async function runDetailsTest(): Promise<void> {
   const data = await fetchConsoleDetailsNow(wid, cookie)
   const summarize = (d: NonNullable<typeof data>): Record<string, unknown> => ({
     models: Object.fromEntries(Object.entries(d.models ?? {}).map(([k, v]) => [k, v.length])),
-    series: Object.fromEntries(Object.entries(d.series ?? {}).map(([k, v]) => [k, v.length]))
+    series: Object.fromEntries(Object.entries(d.series ?? {}).map(([k, v]) => [k, v.length])),
+    exportRows: d.exportRows?.length ?? 'fetch-failed',
+    rollingLogs: d.rollingLogs?.length ?? 'fetch-failed'
   })
   process.stdout.write(`抓取耗时: ${Date.now() - t0}ms | 结果: ${data ? JSON.stringify(summarize(data), null, 1) : 'null'}\n`)
-  // 服务端明细仅在本机本周期数据未就绪时兜底（滚动 30 天，非订阅周期）
+  // 旧 usage/models 兜底明细（滚动 range 口径，非订阅周期）——采集链路已改用
+  // exportRows(周/月) + rollingLogs(5h)，这里只作诊断对照，不代表详情页实际数据源。
   for (const [kind, rows] of Object.entries(data?.models ?? {})) {
     if (!rows.length) continue
     process.stdout.write(`${kind} 明细 ${rows.length} 行（滚动 range 口径，非订阅周期）:\n`)

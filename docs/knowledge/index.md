@@ -37,6 +37,7 @@
 | [shared-pure-model](common/architecture/shared-pure-model.md) | common / architecture | shared 纯函数单一真相源 + 静态测试门 + load-ts 纪律 |
 | [uitest-command-map](agents/guides/uitest-command-map.md) | agents / guides | test:* 脚本映射与 smoke/uitest/shots 三模式入口 |
 | [opencode-usage-cycle-scope](main/troubleshooting/opencode-usage-cycle-scope.md) | main / troubleshooting | 30 天不能冒充订阅周期；但也别把服务端数据源整个删掉——本机周期优先 + 服务端兜底 + 空态不隐藏 |
+| [opencode-request-logs-cost-field](main/troubleshooting/opencode-request-logs-cost-field.md) | main / troubleshooting | request-logs 成本字段是 cost（USD）不是 costMicroCents；字段名必须 live 核实，测试夹具照抄错误字段名会让守卫一起瞎 |
 
 ## 沉淀规则
 

@@ -137,6 +137,18 @@ export const USAGE_COST_BY_DAY_PATH = '/api/usage/cost-by-day'
 export const USAGE_MODELS_PATH = '/api/usage/models'
 
 /**
+ * 用量导出 CSV（session cookie 可用，range=7d|30d|90d，day×user×provider×model 聚合）。
+ * 2026-11-29 live 实测：现有授权分区 cookie 直接 200，无需 API Key。
+ */
+export const USAGE_EXPORT_PATH = '/api/v2/usage/export'
+
+/**
+ * 单次推理请求日志（since/until 毫秒时间戳 + category=inference + limit≤100 + cursor 分页）。
+ * 仅用于 5 小时窗口（量小）；订阅周期全量需 ~400 页，不适合常规采集。
+ */
+export const REQUEST_LOGS_PATH = '/api/request-logs'
+
+/**
  * 时序桶粒度 → 对齐的窗口。
  * `rolling` 用小时桶（5 小时窗口内逐小时），`weekly`/`monthly` 用日桶。
  */

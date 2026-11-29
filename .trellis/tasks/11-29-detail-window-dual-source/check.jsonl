@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "核对双口径标注与空表不隐藏（ADR-0002 缺失可见）"}
+{"file": "docs/knowledge/main/troubleshooting/opencode-usage-cycle-scope.md", "reason": "服务端模型只有 range 口径、本机本周期可能为空的实测背景"}

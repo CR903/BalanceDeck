@@ -19,8 +19,14 @@ import {
 } from './opencode-cookie'
 import { BILLING_STATUS_PATH, CONSOLE_ORIGIN, buildConsoleHeaders } from './opencode-console-api'
 import type { UsageWindowKind, SsrUsageWindow, SsrRawWindow } from './opencode-cookie'
-import { fetchConsoleDetails, invalidateConsoleDetails, modelsByWindowOf, seriesByWindowOf } from '../opencode-details'
-import type { ConsoleDetails, ConsoleModelRow, ConsoleWindowStarts } from '../opencode-details'
+import { fetchConsoleDetails, invalidateConsoleDetails, seriesByWindowOf } from '../opencode-details'
+import type { ConsoleDetails, ConsoleWindowStarts } from '../opencode-details'
+import {
+  aggregateExportByWindow,
+  aggregateLogsByWindow,
+  mergeDualModels,
+  type ServerModelRow
+} from './usage-export'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // OpenCode Go 同步策略 v3 —— 对齐官方控制台
@@ -485,20 +491,6 @@ function modelRows(stats: LocalStats, topN = 6): ProviderModelRow[] {
   return rows.sort((a, b) => b.cost - a.cost).slice(0, topN)
 }
 
-/** 服务端明细 → 快照行（**仅本机周期数据未就绪时兜底**，source='console' 让 UI 标「最近 30 天」） */
-function consoleRowsToModels(rows: ConsoleModelRow[], topN = 12): ProviderModelRow[] {
-  return rows
-    .filter((r) => r.usageUsd > 0)
-    .sort((a, b) => b.usageUsd - a.usageUsd)
-    .slice(0, topN)
-    .map((r) => ({ model: r.model, cost: r.usageUsd, tokens: r.tokens, requests: r.requests, source: 'console' as const }))
-}
-
-/** 窗口名 → 控制台窗口 kind（兜底取服务端明细时用） */
-function kindOfWindowName(name: string): 'rolling' | 'weekly' | 'monthly' | undefined {
-  return (Object.entries(WINDOW_NAMES) as [keyof typeof WINDOW_NAMES, string][]).find(([, n]) => n === name)?.[0]
-}
-
 /** 调试追踪（BALANCEDECK_DEBUG=1 时写入 /tmp/balancedeck-scheduler.log） */
 function debugLog(msg: string): void {
   if (!process.env.BALANCEDECK_DEBUG) return
@@ -689,32 +681,59 @@ export const opencodeAdapter: ProviderAdapter = {
     if (apiUsage || cookie) {
       const windows = officialWindows(apiUsage, cookie, local, nowMs)
 
-      // 每模型明细：服务端 `usage/models?range=30d` 是滚动 30 天累计（live 实测
-      // $100.35 / 57302 次），冒充「本月」会误导；`since` 又被钳制到约 48h，按订阅
-      // 周期取不到。改由本机 db 按每个窗口的官方起点 `[startAt, now)` 聚合，行标
-      // 「本机」—— 本机只是本机份额，不与 meter 的全客户端口径混为一谈。
-      // 周期范围取官方 startsAt/endsAt（固定窗口）；本机历史有本周期采样就用本机
-      // （订阅周期口径），否则用服务端明细兜底（滚动 30 天，行标 console 让 UI 标注）。
-      // 两边都没有时**不产出 key**，UI 会显示 loading/空态而不是整块消失。
+      // ── 每模型明细（双口径）：服务端为准 + 本机对照 ─────────────────────────
+      // 服务端模型行：本周/本月来自 usage-export CSV（按订阅周期 UTC 日聚合），
+      // 5 小时来自 request-logs（精确 since）。模型集合以服务端为准；本机作对照列
+      // （本机没有该模型 → 0）。抓取失败（undefined）→ 标 failed，UI 显示「—」；
+      // 成功但空（[]）→ 空表。本机用量列来自 opencode.db 按同窗口周期求和。
       const modelsByWindow: Record<string, ProviderModelRow[]> = {}
-      const consoleByWindow = modelsByWindowOf(consoleDetails, WINDOW_NAMES)
+      const localUsedByWindow: Record<string, number> = {}
+      const modelsQualityByWindow: Record<string, 'ok' | 'failed'> = {}
+      const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10)
+      const nextUtcDay = (day: string): string => {
+        const d = new Date(day + 'T00:00:00Z')
+        d.setUTCDate(d.getUTCDate() + 1)
+        return d.toISOString().slice(0, 10)
+      }
       for (const w of windows) {
         const start = w.startAt ? Date.parse(w.startAt) : NaN
         const localRows = Number.isFinite(start) ? modelRowsInPeriod(local, start, nowMs) : []
-        const kind = kindOfWindowName(w.name)
-        const serverRows = kind ? consoleByWindow[w.name] : undefined
-        const rows = localRows.length ? localRows : serverRows?.length ? consoleRowsToModels(serverRows) : []
-        if (rows.length) modelsByWindow[w.name] = rows
+        // 本机该窗口周期内总额（用量行的「本机」列）
+        const localUsed = Number.isFinite(start) && local
+          ? local.pts.reduce((s, p) => s + (p.t >= start && p.t < nowMs ? p.cost : 0), 0)
+          : 0
+        localUsedByWindow[w.name] = localUsed
+  
+        let serverRows: ServerModelRow[] | undefined
+        let quality: 'ok' | 'failed' | undefined
+        if (w.name === WINDOW_NAMES.rolling) {
+          // 5 小时：request-logs 精确 since。undefined = 抓取失败；[] = 无请求
+          if (consoleDetails?.rollingLogs !== undefined) {
+            // 官方 5h 起点缺失时与抓取层同口径兜底（now-5h），保证聚合窗口一致
+            const since = Number.isFinite(start) ? start : nowMs - WINDOW_SPANS.rolling
+            serverRows = aggregateLogsByWindow(consoleDetails.rollingLogs, since, nowMs)
+            quality = 'ok'
+          } else {
+            quality = 'failed'
+          }
+        } else {
+          // 本周/本月：usage-export CSV，day 落在 [起点日, 今天+1)（含起点日整天）
+          if (consoleDetails?.exportRows !== undefined) {
+            const dayStart = Number.isFinite(start) ? utcDay(start) : ''
+            const dayEnd = nextUtcDay(utcDay(nowMs))
+            serverRows = dayStart
+              ? aggregateExportByWindow(consoleDetails.exportRows, dayStart, dayEnd)
+              : []
+            quality = 'ok'
+          } else {
+            quality = 'failed'
+          }
+        }
+        if (quality) modelsQualityByWindow[w.name] = quality
+        // 双口径合并：服务端集合为准、本机对照（无则 0）。抓取失败时不产出模型行（UI 显示「—」）。
+        if (serverRows) modelsByWindow[w.name] = mergeDualModels(serverRows, localRows)
       }
-      const monthlyWindow = windows.find((w) => w.name === WINDOW_NAMES.monthly)
-      const monthlyStart = monthlyWindow?.startAt ? Date.parse(monthlyWindow.startAt) : NaN
-      const localMonthly = Number.isFinite(monthlyStart) ? modelRowsInPeriod(local, monthlyStart, nowMs) : []
-      const serverMonthly = consoleByWindow[WINDOW_NAMES.monthly]
-      const monthlyModels = localMonthly.length
-        ? localMonthly
-        : serverMonthly?.length
-          ? consoleRowsToModels(serverMonthly)
-          : []
+      const monthlyModels = modelsByWindow[WINDOW_NAMES.monthly] ?? []
 
       // 分窗口用量时序（官方 cost-by-day 口径，趋势区数据源）。
       // 周/月序列是 range 全量日聚合（不带 `since`），**必须客户端裁到窗口** ——
@@ -751,6 +770,8 @@ export const opencodeAdapter: ProviderAdapter = {
           windows,
           models: monthlyModels.length ? monthlyModels : undefined,
           modelsByWindow: Object.keys(modelsByWindow).length ? modelsByWindow : undefined,
+          localUsedByWindow,
+          modelsQualityByWindow: Object.keys(modelsQualityByWindow).length ? modelsQualityByWindow : undefined,
           seriesByWindow: Object.keys(seriesByWindow).length ? seriesByWindow : undefined,
           extraCredit,
           source: parts.join(' + '),

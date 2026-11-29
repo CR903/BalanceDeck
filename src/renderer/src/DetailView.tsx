@@ -106,66 +106,81 @@ function QualityBanner({ s, onRefresh }: { s: ProviderSnapshot; onRefresh: () =>
   )
 }
 
-/** 单个窗口的模型明细（可展开） */
 /**
- * token 数字的来源标签 —— **跟着数据的实际来源走，不写死"本机"**。
- *
- * 2026-09-26 控制台改版后踩过：控制台接口自己就给 tokens（`totalInputTokens` 等），
- * 之前只能取本机 db。标签没跟着改，于是界面上出现「控制台每月」标题配「本机 880.1M」
- * 这种自相矛盾的表述（`CONTEXT.md`：数据来路必须如实标出）。
- * 混合来源（有 console 行也有 local 行）时明确说"混合"，不猜。
+ * 单个窗口的双口径模型明细（可展开）。模型集合以服务端为准，本机作对照列（本机没有 → 0）。
+ * 服务端抓取失败 → 整表显示「—」标记；成功但空 → 空表占位（不隐藏）。
  */
-function tokenProvenanceLabel(rows: ProviderModelRow[]): string {
-  const consoleRows = rows.filter((m) => m.source === 'console').length
-  if (consoleRows === 0) return '本机'
-  if (consoleRows === rows.length) return '服务端'
-  return '服务端 + 本机'
-}
-
-function WindowModels({ rows }: { rows: ProviderModelRow[] }): React.JSX.Element {
+function WindowModels({
+  rows,
+  quality,
+  scope
+}: {
+  rows: ProviderModelRow[]
+  quality?: 'ok' | 'failed'
+  scope: string
+}): React.JSX.Element {
+  if (quality === 'failed') {
+    return (
+      <div className="wmodels">
+        <div className="wmodels-empty" role="status">服务端用量明细获取失败（—），请稍后刷新</div>
+      </div>
+    )
+  }
   return (
     <div className="wmodels">
       <div className="wmodels-scope">
-        {rows[0]?.source === 'console'
-          ? '服务端明细 · 最近 30 天（非订阅周期，仅在本机本周期数据未就绪时兜底）'
-          : '本机按当前窗口周期统计（本月 = 订阅周期），仅为当前设备份额'}
+        {scope}　|　本机 · 同窗口周期（无数据记 0）
       </div>
-      <div className="wmodels-head">
+      <div className="wmodels-head dual">
         <span>模型</span>
-        {/* 「用量」只有已用量 —— 接口**没有每模型配额**，标题不得暗示「配额」（R3）。 */}
-        <span className="wmodels-amount">用量</span>
-        <span className="wmodels-req">请求</span>
-        <span className="wmodels-pct">%</span>
+        <span className="wmodels-srv">服务端用量</span>
+        <span className="wmodels-local">本机用量</span>
+        <span className="wmodels-req">请求(服务端)</span>
+        <span className="wmodels-req">请求(本机)</span>
       </div>
-      {rows.map((m) => (
-        <div className="wmodels-row" key={`${m.model}-${m.cost}`}>
-          <span className="wmodels-name" title={m.model}>
-            {m.model}
-          </span>
-          <span className="wmodels-amount">{fmtAmount(m.cost, 'usd')}</span>
-          <span className="wmodels-reqv">{m.requests != null ? String(m.requests) : '—'}</span>
-          <span className="wmodels-pctv">{m.percent != null ? fmtPercent(m.percent) : '—'}</span>
-        </div>
-      ))}
-      {rows.some((m) => m.tokens > 0) && (
-        <div className="wmodels-note">
-          {tokenProvenanceLabel(rows)} tokens：
-          {rows
-            .filter((m) => m.tokens > 0)
-            .slice(0, 3)
-            .map((m) => `${m.model} ${fmtAmount(m.tokens, 'token')}`)
-            .join(' · ')}
-        </div>
+      {rows.length === 0 ? (
+        <div className="wmodels-empty" role="status">（暂无模型数据）</div>
+      ) : (
+        rows.map((m) => (
+          <div className="wmodels-row dual" key={`${m.model}-${m.cost}`}>
+            <span className="wmodels-name" title={m.model}>
+              {m.model}
+            </span>
+            <span className="wmodels-srv">{fmtAmount(m.cost, 'usd')}</span>
+            <span className="wmodels-local">{fmtAmount(m.localCost ?? 0, 'usd')}</span>
+            <span className="wmodels-reqv">{m.requests != null ? String(m.requests) : '—'}</span>
+            <span className="wmodels-reqv">{m.localRequests ?? 0}</span>
+          </div>
+        ))
       )}
     </div>
   )
 }
 
-function WindowRow({ w, lvl, now, models }: { w: ProviderWindow; lvl: Level; now: number; models?: ProviderModelRow[] }): React.JSX.Element {
+function WindowRow({
+  w,
+  lvl,
+  now,
+  models,
+  localUsed,
+  quality
+}: {
+  w: ProviderWindow
+  lvl: Level
+  now: number
+  models?: ProviderModelRow[]
+  localUsed?: number
+  quality?: 'ok' | 'failed'
+}): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const pct = windowPercent(w)
   const hasLimit = w.limit != null && w.limit > 0
   const remaining = hasLimit ? w.limit! - w.used : null
+  // 服务端明细来路随窗口档位变：5 小时用 request-logs 精确 since，周/月用 usage-export
+  // 按订阅周期 UTC 日聚合。标签必须跟数据走（CONTEXT.md：数据来路如实标注）。
+  const scope = w.name === '5 小时'
+    ? '服务端 · 近 5 小时（request-logs）'
+    : '服务端 · 订阅周期（usage-export）'
 
   return (
     <div className="dwin">
@@ -173,22 +188,17 @@ function WindowRow({ w, lvl, now, models }: { w: ProviderWindow; lvl: Level; now
         <span className="dwin-name">{w.name}</span>
         <span className="dwin-value">
           {pct != null && <b>{fmtPercent(pct)}</b>}
-          {hasLimit ? (
-            <span className="dwin-amount">
-              {pct != null ? ' · ' : ''}
-              {fmtAmount(w.used, w.unit)} / {fmtAmount(w.limit!, w.unit)}
-            </span>
-          ) : (
-            <span className="dwin-amount">
-              {pct != null ? ' · ' : ''}
-              {fmtAmount(w.used, w.unit)}
-            </span>
-          )}
+          <span className="dwin-amount">
+            {pct != null ? ' · ' : ''}服务端 {fmtAmount(w.used, w.unit)}
+            {hasLimit ? ` / ${fmtAmount(w.limit!, w.unit)}` : ''}
+          </span>
         </span>
       </div>
       {pct != null && <Bar pct={pct} lvl={lvl} />}
       <div className="dwin-foot">
         <span className="dwin-facts">
+          {localUsed != null && <span>本机 {fmtAmount(localUsed, w.unit)}</span>}
+          {localUsed != null && w.resetAt && <span> · </span>}
           {w.resetAt && <span>{humanDur(new Date(w.resetAt).getTime() - now)}后重置</span>}
           {remaining != null && remaining > 0 && (
             <span>
@@ -199,7 +209,7 @@ function WindowRow({ w, lvl, now, models }: { w: ProviderWindow; lvl: Level; now
         </span>
         {w.note && <span className="dwin-note">{w.note}</span>}
       </div>
-      {models && models.length > 0 && (
+      {quality != null && (
         <div className="dwin-details">
           <button type="button" className={'dwin-toggle' + (open ? ' open' : '')} onClick={() => setOpen((v) => !v)}>
             <span>{open ? '隐藏详情' : '显示详情'}</span>
@@ -207,7 +217,7 @@ function WindowRow({ w, lvl, now, models }: { w: ProviderWindow; lvl: Level; now
               <Icon name="chevron" size={12} />
             </span>
           </button>
-          {open && <WindowModels rows={models} />}
+          {open && <WindowModels rows={models ?? []} quality={quality} scope={scope} />}
         </div>
       )}
     </div>
@@ -268,7 +278,6 @@ export function DetailView({
   // 套餐 / 余额的判据取 shared/quality 的 isPlan 独家（本文件原来有一份
   // `s.kind !== 'balance'` 的局部副本，被上面 hook 里的导入遮住了 —— 同一判断两个家）
   const plan = isPlan(s)
-  const hasModels = !!s.models && s.models.length > 0
 
   return (
     <div className="card detail">
@@ -328,6 +337,8 @@ export function DetailView({
                       lvl={windowLevel(w)}
                       now={now}
                       models={s.modelsByWindow?.[w.name]}
+                      localUsed={s.localUsedByWindow?.[w.name]}
+                      quality={s.modelsQualityByWindow?.[w.name]}
                     />
                   ))}
                 </div>
@@ -337,7 +348,7 @@ export function DetailView({
             {/* ── 用量趋势（2026-10-11 重构为窗口驱动的序列视图）─────────────
                 位置：「每模型用量表」**上方**。它跟随左侧用量窗口：5 小时画逐小时、
                 本周/本月画逐日；官方 `cost-by-day` 优先，拿不到才退回本机历史并标注。
-                刻意**并列**而不是塞进 `{hasModels && …}` 里：趋势不需要 `s.models` 存在。
+                刻意独立渲染：趋势区不依赖模型明细表是否存在。
                 没有可展示的节点时 TrendPanel 返回 null —— 界面什么都不显示。 */}
             {plan && (
               <TrendPanel
@@ -372,43 +383,6 @@ export function DetailView({
                 </div>
               </section>
             )}
-
-            <section className="section">
-              <div className="section-title">
-                {hasModels && s.models![0]?.source === 'console'
-                  ? '模型明细 · 服务端最近 30 天（非订阅周期）'
-                  : s.dataQuality === 'local'
-                    ? '模型明细 · 本机统计（无订阅周期信息）'
-                    : '模型明细 · 本机当前订阅周期'}
-              </div>
-              {hasModels ? (
-                <div className="model-list">
-                  {s.models!.map((m) => (
-                    <div className={`model-row${m.source === 'console' ? ' console' : ''}`} key={`${m.model}-${m.cost}`}>
-                      <span className="model-name" title={m.model}>
-                        {m.model}
-                      </span>
-                      <span className="model-amount">
-                        {fmtAmount(m.cost, 'usd')}
-                        {m.quota != null && m.quota > 0 && (
-                          <span className="model-quota"> / {fmtAmount(m.quota, 'usd')}</span>
-                        )}
-                      </span>
-                      {m.percent != null && <span className="model-pct">{fmtPercent(m.percent)}</span>}
-                      {m.tokens > 0 && (
-                        <span className="model-tokens">
-                          {m.source === 'console' ? '服务端' : '本机'} {fmtAmount(m.tokens, 'token')}
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="model-empty" role="status">
-                  {scanning ? '模型用量同步中…' : '暂无模型用量数据，等待下一次采集'}
-                </div>
-              )}
-            </section>
 
             <section className="section meta">
               {s.source && <div className="meta-line">数据来源 · {s.source}</div>}

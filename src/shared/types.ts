@@ -49,6 +49,10 @@ export interface ProviderModelRow {
   percent?: number
   /** 数据来源：console=控制台官方明细，local=本机统计 */
   source?: 'console' | 'local'
+  /** 本机对照用量（同窗口周期；服务端为准时附加，本机没有该模型 = 0） */
+  localCost?: number
+  /** 本机对照请求数（同窗口周期） */
+  localRequests?: number
 }
 
 /**
@@ -98,6 +102,15 @@ export interface ProviderSnapshot {
    * 有值时详情页在每个窗口下展示可展开的模型表。
    */
   modelsByWindow?: Record<string, ProviderModelRow[]>
+  /**
+   * 分窗口的本机用量（同窗口周期求和），key = 窗口名。用于用量窗口行的「本机」一列。
+   */
+  localUsedByWindow?: Record<string, number>
+  /**
+   * 分窗口的模型明细抓取质量，key = 窗口名：'ok' = 服务端数据（含空表）、
+   * 'failed' = 抓取失败（UI 显示「—」）。key 不存在 = 无该窗口模型数据源。
+   */
+  modelsQualityByWindow?: Record<string, 'ok' | 'failed'>
   /**
    * 分窗口的用量时序（官方 `usage/cost-by-day` 口径），key = 窗口名。
    * 详情页趋势区据此画「窗口驱动的序列视图」；**key 不存在 = 官方拿不到该窗口序列**，

@@ -6,13 +6,16 @@ import {
   MODELS_RANGE_ROLLING,
   SERIES_RANGES,
   SERIES_RANGE_ROLLING,
+  REQUEST_LOGS_PATH,
   USAGE_COST_BY_DAY_PATH,
+  USAGE_EXPORT_PATH,
   USAGE_MODELS_PATH,
   USAGE_UNIT_SCALE,
   buildConsoleHeaders,
   type CostBucket
 } from './adapters/opencode-console-api'
-import { parseGoStatus } from './adapters/opencode-cookie'
+import { parseGoStatus, WINDOW_SPANS } from './adapters/opencode-cookie'
+import { parseRequestLogs, parseUsageExportCsv, type ExportRow, type LogRow } from './adapters/usage-export'
 import type { UsageBucket } from '../shared/types'
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -92,6 +95,16 @@ export interface ConsoleDetails {
    * 退回本机历史并标注「本机估算」；key 存在但为空数组 = 官方确认该窗口无用量。
    */
   series?: Partial<Record<ConsoleWindowKind, UsageBucket[]>>
+  /**
+   * 用量导出 CSV 解析后的行（day×user×provider×model）。用于「本周/本月」按订阅周期
+   * 统计模型明细。undefined = 抓取失败；空数组 = 服务端确认无用量。
+   */
+  exportRows?: ExportRow[]
+  /**
+   * 5 小时窗口的 request-logs（精确 since，按 model 聚合）。undefined = 抓取失败；
+   * 空数组 = 无请求。
+   */
+  rollingLogs?: LogRow[]
 }
 
 interface CacheEntry {
@@ -442,6 +455,49 @@ async function fetchJson(url: string, cookie: string, orgId: string, label: stri
   return { ok: false, body: null }
 }
 
+interface TextOutcome {
+  ok: boolean
+  text: string
+}
+
+/** 抓一个文本端点（CSV）—— 与 fetchJson 同款串行 + 重试一次；失败语义相同（不阻断采集） */
+async function fetchText(url: string, cookie: string, orgId: string, label: string): Promise<TextOutcome> {
+  let lastErr = ''
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
+    try {
+      const res = await fetch(url, { headers: buildConsoleHeaders(cookie, orgId), signal: ctrl.signal })
+      if (res.status !== 200) {
+        if (res.status < 500 && res.status !== 429) {
+          debugLog(`${label} -> HTTP ${res.status}，不重试`)
+          return { ok: false, text: '' }
+        }
+        lastErr = `HTTP ${res.status}`
+      } else {
+        return { ok: true, text: await res.text() }
+      }
+    } catch (e) {
+      lastErr = (e as Error).message
+    } finally {
+      clearTimeout(timer)
+    }
+    if (attempt === 1) debugLog(`${label} 第 1 次失败（${lastErr}），重试`)
+  }
+  debugLog(`${label} 重试后仍失败：${lastErr}`)
+  return { ok: false, text: '' }
+}
+
+function usageExportUrl(range = '90d'): string {
+  return `${CONSOLE_ORIGIN}${USAGE_EXPORT_PATH}?range=${range}`
+}
+
+function requestLogsUrl(since: number, until: number, cursor?: string, limit = 100): string {
+  const p = new URLSearchParams({ since: String(since), until: String(until), category: 'inference', limit: String(limit) })
+  if (cursor) p.set('cursor', cursor)
+  return `${CONSOLE_ORIGIN}${REQUEST_LOGS_PATH}?${p.toString()}`
+}
+
 // ─── 抓取编排 ─────────────────────────────────────────────────────────────────
 
 async function scrape(
@@ -494,12 +550,51 @@ async function scrape(
     }
   }
 
+  // ③ 用量导出 CSV（本周/本月的订阅周期模型明细）。一次拿全量，无需分页。
+  {
+    const o = await fetchText(usageExportUrl('90d'), cookie, orgId, 'usage-export')
+    if (o.ok) {
+      const rows = parseUsageExportCsv(o.text)
+      out.exportRows = rows // 空数组 = 服务端确认无用量；失败才 undefined
+      debugLog(`usage-export -> ${rows.length} 行`)
+    }
+  }
+
+  // ④ 5 小时窗口的 request-logs（精确 since，量小通常 1–2 页）。
+  //    与 rolling 时序同起点：缺官方起点则跳过（宁可不给，也不拿更大范围冒充 5 小时）。
+  {
+    // request-logs 的 since 是毫秒时间戳精确查询（不像 cost-by-day 的 since 被钳制），
+    // 缺官方 rolling 起点时用 now-5h 兜底即可。
+    const official = starts.rolling ? Date.parse(starts.rolling) : NaN
+    const since = Number.isFinite(official) ? official : Date.now() - WINDOW_SPANS.rolling
+    if (Number.isFinite(since)) {
+      const until = Date.now()
+      const first = await fetchJson(requestLogsUrl(since, until), cookie, orgId, 'request-logs 5h')
+      if (first.ok) {
+        const gathered = [...parseRequestLogs(first.body)]
+        let cursor = (first.body as { nextCursor?: string } | null)?.nextCursor || ''
+        let pages = 1
+        // 5 小时窗口量小；设 20 页上限防御性封顶（正常 1–2 页）
+        while (cursor && pages < 20) {
+          const next = await fetchJson(requestLogsUrl(since, until, cursor), cookie, orgId, `request-logs 5h p${pages + 1}`)
+          if (!next.ok) break
+          gathered.push(...parseRequestLogs(next.body))
+          cursor = (next.body as { nextCursor?: string } | null)?.nextCursor || ''
+          pages++
+        }
+        out.rollingLogs = gathered // 空数组 = 无请求
+        debugLog(`request-logs 5h -> ${gathered.length} 条 / ${pages} 页`)
+      }
+    }
+  }
+
   const anyModels = Object.keys(out.models!).length > 0
   const anySeries = Object.keys(out.series!).length > 0
   debugLog(
-    `scrape 完成: models=${Object.keys(out.models!).join(',') || '—'} series=${Object.keys(out.series!).join(',') || '—'}`
+    `scrape 完成: models=${Object.keys(out.models!).join(',') || '—'} series=${Object.keys(out.series!).join(',') || '—'} ` +
+      `export=${out.exportRows?.length ?? '—'} rollingLogs=${out.rollingLogs?.length ?? '—'}`
   )
-  return anyModels || anySeries ? out : null
+  return anyModels || anySeries || out.exportRows || out.rollingLogs ? out : null
 }
 
 /**
@@ -545,7 +640,7 @@ function summaryOf(d: ConsoleDetails): string {
   const series = Object.entries(d.series ?? {})
     .map(([k, v]) => `${k}=${v.length}`)
     .join(',')
-  return `m[${models || '—'}] s[${series || '—'}]`
+  return `m[${models || '—'}] s[${series || '—'}] exp=${d.exportRows?.length ?? '—'} logs=${d.rollingLogs?.length ?? '—'}`
 }
 
 /**

@@ -2982,21 +2982,41 @@ console.log('\nM. opencode 详情页 v2：序列视图 / 余额块 / 测试接�
   ok(!/from 'react'|from 'electron'|document\.|window\./.test(seriesCode),
     'M14 seriesView 是纯模块（无 React / electron / DOM）')
 
-  // ⑥ 每模型明细的**接线边界**（2026-11-29）：纯函数套件只测算法，用哪个 startAt 调用
-  //    在 opencode.ts 里 —— 改成 w.resetAt 时纯函数测试全绿，必须有接线守卫。
-  //    ⚠ 先切片再断言（整文 grep 会被注释里的 w.startAt 喂绿），且切片要有前置断言。
+  // ⑥ 每模型明细的**接线边界**（2026-11-29）：纯函数套件只测算法，用哪个数据源/边界调用
+  //    在 opencode.ts 里 —— 必须有接线守卫。切片断言避免注释喂绿。
   const opencode = read('src/main/adapters/opencode.ts')
   const modelsSlice = opencode.slice(
     opencode.indexOf('const modelsByWindow'),
-    opencode.indexOf('const monthlyWindow')
+    opencode.indexOf('const seriesByWindow')
   )
   ok(modelsSlice.length > 0, 'M15 前置：modelsByWindow 接线片段可定位')
-  ok(modelsSlice.includes('w.startAt') && modelsSlice.includes('modelRowsInPeriod(local, start, nowMs)'),
-    'M16 每模型明细按官方窗口起点 w.startAt 聚合（改成 resetAt 即红）')
+  ok(modelsSlice.includes('aggregateExportByWindow') && modelsSlice.includes('aggregateLogsByWindow'),
+    'M16a 服务端模型行来自 export(周/月) + logs(5h)（换成旧 models 即红）')
+  ok(modelsSlice.includes('mergeDualModels') && modelsSlice.includes('modelRowsInPeriod(local, start, nowMs)'),
+    'M16b 双口径合并 + 本机按 w.startAt 聚合（改成 resetAt 即红）')
 
   // ⑦ 新增纯函数套件必须接进 test 链，否则 AC5 的新断言永不执行（本轮踩过 orphan 测试）
   ok(pkg.scripts['test:local-period'] === 'node scripts/test-local-period.mjs', 'M17 test:local-period 已接线')
   ok(/test:local-period/.test(pkg.scripts.test), 'M18 test 链包含 test:local-period')
+
+  // ⑧ 详情双口径展示（本任务）：双列 / 空表 / 失败 — / 底部板块删除 / usage-export 测试接线
+  ok(/wmodels-local/.test(detail) && /localCost \?\? 0/.test(detail),
+    'M19 模型表渲染本机对照列且无数据显示 0')
+  ok(/暂无模型数据/.test(detail) && /服务端用量明细获取失败/.test(detail),
+    'M20 空表占位 + 抓取失败标—（不隐藏、不混淆）')
+  ok(!/模型明细 · 本机当前订阅周期/.test(detail) && !/className="model-list"/.test(detail),
+    'M21 底部独立模型明细板块已删除')
+  ok(/localUsedByWindow\?\.\[w\.name\]/.test(detail) && /服务端 \{fmtAmount\(w\.used/.test(detail),
+    'M22 用量窗口行显示服务端 + 本机两组用量')
+  ok(pkg.scripts['test:usage-export'] === 'node scripts/test-usage-export.mjs' && /test:usage-export/.test(pkg.scripts.test),
+    'M23 usage-export 纯函数测试已接线')
+
+  // ⑩ 来路标签跟随数据：5h 用 request-logs（精确 since），周/月用 usage-export（订阅周期）
+  //    曾因写死「订阅周期（usage-export）」把 5 小时表错标成月度口径（R7）。
+  ok(/近 5 小时（request-logs）/.test(detail) && /订阅周期（usage-export）/.test(detail) && /\{scope\}/.test(detail),
+    'M24 服务端来路标签按窗口档位切换（5h=request-logs / 周·月=usage-export），不写死')
+  ok(/请求\(本机\)/.test(detail) && /localRequests \?\? 0/.test(detail),
+    'M25 模型表渲染本机请求对照列（本机无 → 0）')
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

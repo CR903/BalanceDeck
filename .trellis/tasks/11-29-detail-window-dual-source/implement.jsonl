@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "WindowRow/WindowModels 组件改造与底部板块删除，遵循 props 约定与展示纪律"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "双口径来源必须如实标注，空表不能隐藏（缺失可见）"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "本机空的列返回 undefined/null 不补 0"}
+{"file": ".trellis/spec/adapters/opencode-console.md", "reason": "服务端 models 档位 range 口径（§3.3）与本周期本机聚合的边界"}

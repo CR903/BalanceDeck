@@ -4,6 +4,7 @@
 
 | 日期 | 任务 | 工作内容 | 提交 | 备注 |
 |------|------|----------|------|------|
+| [2026-11-29](daily/2026-11/2026-11-29_detail-window-dual-source.md) | 11-29-detail-window-dual-source | 详情用量窗口服务端+本机双口径、模型表双列（服务端为准/本机对照 0）、5h 用 request-logs、周/月用 usage-export CSV、删底部板块 | 待提交 | grilling 对齐；本机 db 本周期 0 行；空表/失败严格区分 |
 | [2026-11-29](daily/2026-11/2026-11-29_release-013-dual-platform.md) | 11-29-release-013-dual-platform | 发布 0.1.3 双平台安装包到 GitHub Release：dmg/mac.zip/win.zip 三个 assets 上传并下载回读校验 | fa9ffe7 / v0.1.3 | Mac 签名未公证、Win 仅 zip（无 wine） |
 | [2026-11-29](daily/2026-11/2026-11-29_opencode-cycle-window-unify.md) | 11-29-opencode-cycle-window-unify | opencode 详情/趋势/模型明细改按订阅周期：本机周期优先 + 服务端 30 天兜底并标注，趋势服务端+本机双口径 | fa9ffe7 / v0.1.3 | 实测 since 仍钳制 48h；历届对比暂不做 |
 
