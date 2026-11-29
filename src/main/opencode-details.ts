@@ -1,9 +1,13 @@
 import {
   CONSOLE_ORIGIN,
   GO_STATUS_PATH,
+  MODELS_PAGE_SIZE,
+  MODELS_RANGES,
+  MODELS_RANGE_ROLLING,
   SERIES_RANGES,
   SERIES_RANGE_ROLLING,
   USAGE_COST_BY_DAY_PATH,
+  USAGE_MODELS_PATH,
   USAGE_UNIT_SCALE,
   buildConsoleHeaders,
   type CostBucket
@@ -50,6 +54,16 @@ import type { UsageBucket } from '../shared/types'
 const CACHE_TTL_MS = 5 * 60_000
 const TIMEOUT_MS = 12_000
 
+/** 服务端每模型明细（**仅本机未就绪时兜底**；口径为滚动 30 天，不是订阅周期） */
+export interface ConsoleModelRow {
+  model: string
+  provider: string
+  /** 该范围内已用金额（USD） */
+  usageUsd: number
+  tokens: number
+  requests: number
+}
+
 /** 三个窗口的键 —— 与 `METER_FIELDS` 的值一一对应 */
 export type ConsoleWindowKind = 'rolling' | 'weekly' | 'monthly'
 
@@ -69,11 +83,13 @@ export interface ConsoleWindowStarts {
 
 export interface ConsoleDetails {
   /**
+   * 分窗口每模型明细。**仅本机周期数据未就绪时兜底**；服务端只有滚动 30 天口径，
+   * 渲染层必须标注「最近 30 天·非订阅周期」。
+   */
+  models?: Partial<Record<ConsoleWindowKind, ConsoleModelRow[]>>
+  /**
    * 分窗口用量时序（官方 `cost-by-day`）。**key 不存在 = 抓取失败**，渲染层据此
    * 退回本机历史并标注「本机估算」；key 存在但为空数组 = 官方确认该窗口无用量。
-   *
-   * 2026-11-29 起不再有 `models` 字段 —— 服务端拿不到按订阅周期的每模型明细，
-   * 改由本机 db 按窗口周期聚合（`local-period.ts`）。
    */
   series?: Partial<Record<ConsoleWindowKind, UsageBucket[]>>
 }
@@ -143,6 +159,36 @@ function numOpt(v: unknown): number | undefined {
 }
 
 /**
+ * 解析 `usage/models` 响应。**纯函数**（仅作本机未就绪时的兜底）。
+ * 认不出的 item 键不会导致丢弃 —— 只取已知的四个数值字段。
+ */
+export function parseModelsResponse(body: unknown): ConsoleModelRow[] {
+  if (!body || typeof body !== 'object') return []
+  const items = (body as { items?: unknown }).items
+  if (!Array.isArray(items)) return []
+  const out: ConsoleModelRow[] = []
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue
+    const m = raw as Record<string, unknown>
+    const model = typeof m.model === 'string' ? m.model.trim() : ''
+    if (!model) continue
+    out.push({
+      model,
+      provider: typeof m.provider === 'string' ? m.provider : '',
+      usageUsd: num(m.totalCostMicroCents) / USAGE_UNIT_SCALE,
+      tokens:
+        num(m.totalInputTokens) +
+        num(m.totalOutputTokens) +
+        num(m.totalCacheReadTokens) +
+        num(m.totalCacheWrite5mTokens) +
+        num(m.totalCacheWrite1hTokens),
+      requests: num(m.totalRequests)
+    })
+  }
+  return out
+}
+
+/**
  * 解析 `usage/cost-by-day` 响应。**纯函数**。
  *
  * 真实响应（2026-10-11 实测，脱敏）：
@@ -178,10 +224,29 @@ export function parseCostByDay(body: unknown, bucket: CostBucket): UsageBucket[]
   return out.sort((a, b) => Date.parse(a.t) - Date.parse(b.t))
 }
 
-// ─── 时序 → 快照的窗口映射（纯函数，可单测）──────────────────────────────────
+// ─── 明细/时序 → 快照的窗口映射（纯函数，可单测）────────────────────────────
 
 /** 三个窗口的键（与 `METER_FIELDS` 的值一一对应） */
 const WINDOW_KINDS: ConsoleWindowKind[] = ['rolling', 'weekly', 'monthly']
+
+/**
+ * `ConsoleDetails.models` → `snapshot.modelsByWindow`（key = 窗口名）。
+ * **key 不存在 = 抓取失败**；key 存在（空数组也算）= 官方确认该窗口无已用模型。
+ * 服务端口径是滚动 30 天，消费方必须标注，不能冒充订阅周期。
+ */
+export function modelsByWindowOf(
+  details: ConsoleDetails | null | undefined,
+  windowNames: Record<ConsoleWindowKind, string>
+): Record<string, ConsoleModelRow[]> {
+  const out: Record<string, ConsoleModelRow[]> = {}
+  const models = details?.models
+  if (!models) return out
+  for (const kind of WINDOW_KINDS) {
+    const rows = models[kind]
+    if (rows) out[windowNames[kind]] = rows
+  }
+  return out
+}
 
 /**
  * 一个窗口的**裁剪边界** —— `seriesByWindowOf` 用它把官方日聚合裁到窗口内。
@@ -275,6 +340,12 @@ interface FetchOutcome {
   body: unknown
 }
 
+function modelsUrl(range: string, since?: string): string {
+  const p = new URLSearchParams({ range, page: '1', pageSize: String(MODELS_PAGE_SIZE) })
+  if (since) p.set('since', since)
+  return `${CONSOLE_ORIGIN}${USAGE_MODELS_PATH}?${p.toString()}`
+}
+
 function costByDayUrl(range: string, bucket: CostBucket, since?: string): string {
   const p = new URLSearchParams({ range, bucket })
   // `since` 只在窗口落在服务端 ~48h 保留期内时给（rolling）；超期会被钳制到最近 2 天。
@@ -288,6 +359,21 @@ function costByDayUrl(range: string, bucket: CostBucket, since?: string): string
 // 短期路径被钳制到最近 2 天。抽成纯函数，让「rolling 带 since / 周月不带」这条
 // 契约可被单测钉住 —— 否则改错了（比如又给周月加回 since）不会有任何测试变红
 // （`scrape` 的编排层至今没有 fetch 桩，见 `fetchJson` 注释里的已知缺口）。
+
+/**
+ * 窗口 → `usage/models` 请求口径（仅本机未就绪时兜底）。
+ * · `rolling`：`range=24h` + `since=<fiveHour.start>`（落在 ~48h 保留期内，准确）。
+ * · `weekly`/`monthly`：range 全量，**不带 `since`**（口径 = 滚动 7/30 天，需标注）。
+ */
+export function modelsRequestOf(
+  kind: ConsoleWindowKind,
+  starts: ConsoleWindowStarts
+): { range: string; since?: string } | null {
+  if (kind === 'rolling') {
+    return starts.rolling ? { range: MODELS_RANGE_ROLLING, since: starts.rolling } : null
+  }
+  return { range: MODELS_RANGES[kind] }
+}
 
 /**
  * 窗口 → `usage/cost-by-day` 请求口径。
@@ -365,9 +451,22 @@ async function scrape(
 ): Promise<ConsoleDetails | null> {
   if (!cookie || !orgId) return null
   const kinds = WINDOW_KINDS
-  const out: ConsoleDetails = { series: {} }
+  const out: ConsoleDetails = { models: {}, series: {} }
 
-  // 用量时序（趋势区数据源）。串行，见 fetchJson 的注释。
+  // ① 每模型明细（三窗口）—— 仅在本机本周期数据未就绪时作兜底，口径为滚动 7/30 天。
+  //    串行，见 fetchJson 的注释。
+  for (const kind of kinds) {
+    const req = modelsRequestOf(kind, starts)
+    if (!req) continue
+    const o = await fetchJson(modelsUrl(req.range, req.since), cookie, orgId, `models ${kind}`)
+    if (o.ok) {
+      const rows = parseModelsResponse(o.body)
+      out.models![kind] = rows
+      debugLog(`models ${kind} (range=${req.range}${req.since ? ' + since' : ''}) -> ${rows.length} 行`)
+    }
+  }
+
+  // ② 用量时序（趋势区数据源）。串行，见 fetchJson 的注释。
   for (const kind of kinds) {
     const req = seriesRequestOf(kind, starts)
     if (!req) continue
@@ -395,9 +494,12 @@ async function scrape(
     }
   }
 
+  const anyModels = Object.keys(out.models!).length > 0
   const anySeries = Object.keys(out.series!).length > 0
-  debugLog(`scrape 完成: series=${Object.keys(out.series!).join(',') || '—'}`)
-  return anySeries ? out : null
+  debugLog(
+    `scrape 完成: models=${Object.keys(out.models!).join(',') || '—'} series=${Object.keys(out.series!).join(',') || '—'}`
+  )
+  return anyModels || anySeries ? out : null
 }
 
 /**
@@ -437,10 +539,13 @@ export function fetchConsoleDetails(
 }
 
 function summaryOf(d: ConsoleDetails): string {
+  const models = Object.entries(d.models ?? {})
+    .map(([k, v]) => `${k}=${v.length}`)
+    .join(',')
   const series = Object.entries(d.series ?? {})
     .map(([k, v]) => `${k}=${v.length}`)
     .join(',')
-  return `s[${series || '—'}]`
+  return `m[${models || '—'}] s[${series || '—'}]`
 }
 
 /**

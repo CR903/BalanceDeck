@@ -18,7 +18,14 @@
 import { loadTs } from './lib/load-ts.mjs'
 
 const { parseGoStatus, WINDOW_NAMES, windowStartIso } = await loadTs('src/main/adapters/opencode-cookie.ts')
-const { parseCostByDay, seriesByWindowOf, seriesRequestOf } = await loadTs('src/main/opencode-details.ts')
+const {
+  parseModelsResponse,
+  parseCostByDay,
+  modelsByWindowOf,
+  seriesByWindowOf,
+  modelsRequestOf,
+  seriesRequestOf
+} = await loadTs('src/main/opencode-details.ts')
 const api = await loadTs('src/main/adapters/opencode-console-api.ts')
 
 let pass = 0
@@ -249,6 +256,11 @@ console.log('\nG2. 窗口对齐表 —— 口径撒谎的最后一道闸')
   // 完整日聚合再客户端裁剪（超保留期的 since 会被钳制到最近约 2 天，见
   // `10-11-opencode-detail-window-series-fix/research/since-retention.md`）。
   eq(api.SERIES_RANGE_ROLLING, '24h', 'G2e rolling 时序用端点最小 range 24h + since=<5h 起点>（推翻旧「故意不映射」）')
+  // 服务端明细兜底与时序共用 range 档，但必须仍是一份常量（不能两份漂）
+  eq(api.MODELS_RANGES, api.SERIES_RANGES, 'G2i models 与 series 共用同一 range 表（单一来源）')
+  eq(api.MODELS_RANGE_ROLLING, '24h', 'G2j rolling models 也用 24h + since')
+  eq(api.USAGE_MODELS_PATH, '/api/usage/models', 'G2k 服务端明细端点已恢复（本机未就绪时兜底）')
+  eq(api.MODELS_PAGE_SIZE, 50, 'G2l 明细分页 50')
 }
 
 console.log('\nG2b. 时序端点与桶粒度')
@@ -269,6 +281,35 @@ console.log('\nG3. 端点常量与请求头')
   eq(h['x-org-id'], 'wrk_1', 'G3f 有 id 时带 x-org-id（缺它实测 400 org_required）')
   eq(h.Cookie, 'auth=x; __Host-console_session=y', 'G3g cookie 原样带上，不做筛选')
   ok(!('x-org-id' in api.buildConsoleHeaders('auth=x', null)), 'G3h 没 id 时**不**带 x-org-id（列 orgs 的接口带了会被拒）')
+}
+
+console.log('\nJ2. models 兜底：解析 / 映射 / 请求口径（2026-11-29 恢复）')
+{
+  const MODELS = {
+    items: [
+      { model: 'deepseek-flash', provider: 'opencode-go', totalRequests: '10', totalCostMicroCents: '25000000',
+        totalInputTokens: '100', totalOutputTokens: '20', totalCacheReadTokens: '30',
+        totalCacheWrite5mTokens: '0', totalCacheWrite1hTokens: '0' }
+    ]
+  }
+  const rows = parseModelsResponse(MODELS)
+  eq(rows.length, 1, 'J2a 明细解析一条')
+  eq(rows[0].usageUsd, 0.25, 'J2b microcents → USD')
+  eq(rows[0].requests, 10, 'J2c 请求数')
+  eq(rows[0].tokens, 150, 'J2d tokens 五段求和（含 cache read）')
+  eq(parseModelsResponse(null), [], 'J2e null → []（不崩）')
+  eq(parseModelsResponse({ items: [null, {}, { model: '  ' }] }), [], 'J2f 空 model 丢弃')
+
+  const NAMES = { rolling: '5 小时', weekly: '本周', monthly: '本月' }
+  const mapped = modelsByWindowOf({ models: { monthly: rows } }, NAMES)
+  eq(Object.keys(mapped), ['本月'], 'J2g 明细按窗口名映射')
+  eq(modelsByWindowOf({ models: { monthly: [] } }, NAMES)['本月'], [], 'J2h 空数组保留 key')
+  eq(modelsByWindowOf({}, NAMES), {}, 'J2i 抓取失败不产出 key')
+
+  const STARTS = { rolling: '2026-10-11T12:00:59Z', weekly: '2026-10-05T00:00:00Z', monthly: '2026-09-21T01:25:47Z' }
+  eq(modelsRequestOf('rolling', STARTS), { range: '24h', since: STARTS.rolling }, 'J2j rolling models = 24h + since')
+  eq(modelsRequestOf('monthly', STARTS), { range: '30d' }, 'J2k monthly models = 30d（无 since，需标注非订阅周期）')
+  eq(modelsRequestOf('rolling', {}), null, 'J2l rolling 缺起点 → null')
 }
 
 console.log('\nK. parseCostByDay —— 官方用量时序（趋势数据源）')

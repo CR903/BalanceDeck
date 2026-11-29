@@ -293,8 +293,8 @@ const deps = depsOf(histFn) ?? ''
 
 // 空数据 → 不渲染（不是渲染一个空壳）；未知花费的桶 → 不画柱
 {
-  ok(/available\.length === 0\) return null/.test(tcSrcAll),
-    'G6 TrendPanel 在「一个可画的窗口都没有」时返回 null（界面上什么都不显示，不是空壳）')
+  ok(/available\.length === 0 && !scanning\) return null/.test(tcSrcAll),
+    'G6 TrendPanel 无数据且非采集中才返回 null；采集中保留区块显示同步中')
   ok(/timeline\.length === 0\) return null/.test(tcSrcAll), 'G7 SeriesChart 收到空节点返回 null')
   // ⚠ 「有官方序列 key」不等于「有节点」；反过来「官方给了空数组」是确认无用量，也不能退回本机。
   //   本机兜底时首桶无基准 → cost=null → 不画柱：画一根贴地柱 = 把「算不出」混成「没花钱」。

@@ -18,7 +18,7 @@ adjectives.
 
 | Spec | Covers | Status |
 |---|---|---|
-| [opencode-console.md](./opencode-console.md) | opencode.ai 控制台：授权会话、配额窗口、用量时序；**每模型明细已下线，改本机按订阅周期聚合（§9）** | 已填（2026-09-27，`09-26-opencode-console-spa`；2026-11-29 修订口径，任务 `11-29-opencode-cycle-window-unify`） |
+| [opencode-console.md](./opencode-console.md) | opencode.ai 控制台：授权会话、配额窗口、用量时序、每模型明细（本机周期优先 + 服务端 30 天兜底，§3.3/§9） | 已填（2026-09-27，`09-26-opencode-console-spa`；2026-11-29 修订口径，任务 `11-29-opencode-cycle-window-unify`） |
 | [local-db-scan.md](./local-db-scan.md) | 本机 `opencode.db` 用量扫描：SQL 投影、缓存三模式、rowid 游标、口径等价；**全量走 worker**（§3b：回传行快照、降级留痕、超时按整次计、迟到丢弃、打包态正/负向验证） | 已填（2026-10-18，任务 `10-18-local-db-off-mainthread`；§3b 由 `10-18-local-db-worker-offload` 追加） |
 | 采集接缝 `CollectRequest` | method / body / Content-Type 的归属（本文下方一节） | 已填（2026-10-01，任务 `10-01-seam-post-body`） |
 

@@ -125,7 +125,11 @@ function tokenProvenanceLabel(rows: ProviderModelRow[]): string {
 function WindowModels({ rows }: { rows: ProviderModelRow[] }): React.JSX.Element {
   return (
     <div className="wmodels">
-      <div className="wmodels-scope">本机按当前窗口周期统计（本月 = 订阅周期），仅为当前设备份额</div>
+      <div className="wmodels-scope">
+        {rows[0]?.source === 'console'
+          ? '服务端明细 · 最近 30 天（非订阅周期，仅在本机本周期数据未就绪时兜底）'
+          : '本机按当前窗口周期统计（本月 = 订阅周期），仅为当前设备份额'}
+      </div>
       <div className="wmodels-head">
         <span>模型</span>
         {/* 「用量」只有已用量 —— 接口**没有每模型配额**，标题不得暗示「配额」（R3）。 */}
@@ -342,6 +346,7 @@ export function DetailView({
                 pointsByWindow={history}
                 primaryWindowName={hero?.name}
                 now={now}
+                scanning={scanning}
               />
             )}
 
@@ -368,15 +373,15 @@ export function DetailView({
               </section>
             )}
 
-            {hasModels && (
-              <section className="section">
-                <div className="section-title">
-                  {s.models![0]?.source === 'console'
-                    ? '模型明细 · 控制台每月'
-                    : s.dataQuality === 'local'
-                      ? '模型明细 · 本机统计（无订阅周期信息）'
-                      : '模型明细 · 本机当前订阅周期'}
-                </div>
+            <section className="section">
+              <div className="section-title">
+                {hasModels && s.models![0]?.source === 'console'
+                  ? '模型明细 · 服务端最近 30 天（非订阅周期）'
+                  : s.dataQuality === 'local'
+                    ? '模型明细 · 本机统计（无订阅周期信息）'
+                    : '模型明细 · 本机当前订阅周期'}
+              </div>
+              {hasModels ? (
                 <div className="model-list">
                   {s.models!.map((m) => (
                     <div className={`model-row${m.source === 'console' ? ' console' : ''}`} key={`${m.model}-${m.cost}`}>
@@ -398,8 +403,12 @@ export function DetailView({
                     </div>
                   ))}
                 </div>
-              </section>
-            )}
+              ) : (
+                <div className="model-empty" role="status">
+                  {scanning ? '模型用量同步中…' : '暂无模型用量数据，等待下一次采集'}
+                </div>
+              )}
+            </section>
 
             <section className="section meta">
               {s.source && <div className="meta-line">数据来源 · {s.source}</div>}

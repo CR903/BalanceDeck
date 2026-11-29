@@ -206,27 +206,39 @@ export function TrendPanel({
   seriesByWindow,
   pointsByWindow,
   primaryWindowName,
-  now
+  now,
+  scanning = false
 }: {
   windows: ProviderWindow[]
   seriesByWindow?: Record<string, UsageBucket[]>
   pointsByWindow: Record<string, UsagePoint[]>
   primaryWindowName: string | undefined
   now: number
+  /** 正在采集：没有数据时显示「同步中」而不是把整块藏掉 */
+  scanning?: boolean
 }): React.JSX.Element | null {
   const [picked, setPicked] = useState<string | null>(null)
 
   // 可切换的窗口：有官方序列 key（空数组也算 —— 那是官方确认无用量）或有本机历史。
   const withLocal = new Set(windowsWithHistory(pointsByWindow))
   const available = windows.map((w) => w.name).filter((n) => seriesByWindow?.[n] != null || withLocal.has(n))
-  if (available.length === 0) return null
+  if (available.length === 0 && !scanning) return null
 
+  // 冷启动时 primary（本月）可能还没数据 —— 自动切到第一个有数据的窗口，
+  // 而不是让整个区块（含切换 tab）消失。这是 0.1.3 实测回归的修复点。
+  const hasData = (name: string): boolean => {
+    const buckets = seriesByWindow?.[name]
+    if (buckets?.some((b) => Number.isFinite(b.cost))) return true
+    return (pointsByWindow[name] ?? []).some((p) => p && typeof p.used === 'number' && Number.isFinite(p.used))
+  }
+  const dataAvailable = available.filter(hasData)
   const active =
     picked && available.includes(picked)
       ? picked
-      : primaryWindowName && available.includes(primaryWindowName)
+      : primaryWindowName && dataAvailable.includes(primaryWindowName)
         ? primaryWindowName
-        : available[0]
+        : dataAvailable[0] ?? available[0]
+  if (!active) return null
 
   // 两个口径都按同一个窗口边界裁切（本月 = 订阅周期），否则「核对」无从谈起。
   const activeWindow = windows.find((w) => w.name === active)
@@ -238,10 +250,8 @@ export function TrendPanel({
   const points = pointsByWindow[active] ?? []
   const localNodes = localSeriesNodes(points, active, now, bound)
 
-  // 至少一边能画出已知花费的柱才显示；否则「什么都不显示」比空坐标系诚实。
   const hasKnownCost = (nodes: SeriesNode[]): boolean => nodes.some((n) => n.cost != null)
-  if (!hasKnownCost(officialNodes) && !hasKnownCost(localNodes)) return null
-
+  const hasAny = hasKnownCost(officialNodes) || hasKnownCost(localNodes)
   const serverTotal = officialNodes.reduce((s, n) => s + (n.cost ?? 0), 0)
   const localTotal = periodUsedOf(points, bound, now)
 
@@ -274,7 +284,14 @@ export function TrendPanel({
           </span>
         </div>
       )}
-      <SeriesChart nodes={officialNodes} localNodes={localNodes} windowName={active} />
+      {hasAny ? (
+        <SeriesChart nodes={officialNodes} localNodes={localNodes} windowName={active} />
+      ) : (
+        // 区块与切换 tab 保留：没数据时给状态说明，不整块消失（0.1.3 回归修复）
+        <div className="trend trend-empty" role="status">
+          {scanning ? '用量数据同步中…' : `${active} 暂无用量数据，等待下一次采集`}
+        </div>
+      )}
     </section>
   )
 }

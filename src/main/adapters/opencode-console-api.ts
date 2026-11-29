@@ -78,8 +78,9 @@ export const PERIOD_END_RESET_FIELDS: ReadonlySet<string> = new Set(['month'])
  *    `since=<订阅起点>` 与 `since=2天前` 返回相同）。所以周/月只用 range 取完整日聚合，
  *    再由客户端裁到窗口边界（`seriesByWindowOf`）。
  *
- * 2026-11-29 起 `usage/models` 抓取链路已删除 —— 服务端拿不到按订阅周期的每模型
- * 明细，这张表现在只服务时序。
+ * 2026-11-29 起该表同时服务时序与**服务端明细兜底**：服务端 `usage/models` 只有
+ * 24h/7d/30d，`since` 被钳到 ~48h，拿不到按订阅周期的每模型聚合；当本机还没采到
+ * 本周期数据时，用它兜底并明确标注「最近 30 天·非订阅周期」（见 §9）。
  *
  * `rolling` **不在这张表里**，它单独用 `SERIES_RANGE_ROLLING` + `since` 对齐（见下）。
  */
@@ -87,6 +88,10 @@ export const SERIES_RANGES = {
   weekly: '7d',
   monthly: '30d'
 } as const
+
+/** 服务端每模型明细的 range（与时序同档；仅作本机数据未就绪时的兜底，口径须标注） */
+export const MODELS_RANGES = SERIES_RANGES
+export const MODELS_RANGE_ROLLING = '24h'
 
 /**
  * rolling（5 小时）窗口的 range。
@@ -128,6 +133,9 @@ export const USAGE_SUMMARY_PATH = '/api/usage/summary'
  */
 export const USAGE_COST_BY_DAY_PATH = '/api/usage/cost-by-day'
 
+/** 每模型用量明细（仅本机未就绪时兜底；range 见 MODELS_RANGES，带分页） */
+export const USAGE_MODELS_PATH = '/api/usage/models'
+
 /**
  * 时序桶粒度 → 对齐的窗口。
  * `rolling` 用小时桶（5 小时窗口内逐小时），`weekly`/`monthly` 用日桶。
@@ -135,8 +143,11 @@ export const USAGE_COST_BY_DAY_PATH = '/api/usage/cost-by-day'
 export const COST_BUCKETS = { hour: 'hour', day: 'day' } as const
 export type CostBucket = keyof typeof COST_BUCKETS
 
-/** 金额单位：1 USD = 1e8 microcents（`go/status` 与 `cost-by-day` 共用此尺度） */
+/** 金额单位：1 USD = 1e8 microcents（`go/status` 与 `cost-by-day`/`models` 共用此尺度） */
 export const USAGE_UNIT_SCALE = 1e8
+
+/** 每页条数（端点默认 pageSize=10，且有 pageInfo 可翻页） */
+export const MODELS_PAGE_SIZE = 50
 
 /**
  * 组织/工作区 id 通过**请求头**传递，不是路径段

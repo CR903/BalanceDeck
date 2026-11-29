@@ -36,7 +36,7 @@
 | [alert-path](frontend/architecture/alert-path.md) | frontend / architecture | 提醒链路：alertOrchestrate 收口、双闸门锁存、通知只在 main 发 |
 | [shared-pure-model](common/architecture/shared-pure-model.md) | common / architecture | shared 纯函数单一真相源 + 静态测试门 + load-ts 纪律 |
 | [uitest-command-map](agents/guides/uitest-command-map.md) | agents / guides | test:* 脚本映射与 smoke/uitest/shots 三模式入口 |
-| [opencode-usage-cycle-scope](main/troubleshooting/opencode-usage-cycle-scope.md) | main / troubleshooting | opencode 30 天冒充本月：since 钳制 48h，改本机按周期聚合 |
+| [opencode-usage-cycle-scope](main/troubleshooting/opencode-usage-cycle-scope.md) | main / troubleshooting | 30 天不能冒充订阅周期；但也别把服务端数据源整个删掉——本机周期优先 + 服务端兜底 + 空态不隐藏 |
 
 ## 沉淀规则
 

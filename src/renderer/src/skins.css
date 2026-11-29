@@ -1151,6 +1151,13 @@ textarea {
   background: var(--surface);
   border: 1px solid var(--border);
 }
+/* 无数据但不藏区块：保留 tab 与说明，显示同步中/等待采集（0.1.3 回归修复） */
+.trend-empty {
+  font-size: 11px;
+  color: var(--fg-faint);
+  text-align: center;
+  padding: 16px 8px;
+}
 
 /* ── 序列图（窗口驱动）──
    2026-10-11 由日历网格换回「柱状序列」：跟随左侧用量窗口，5 小时 = 逐小时宽列、
@@ -1366,6 +1373,15 @@ textarea {
   background: var(--surface);
   border: 1px solid var(--border);
   overflow: hidden;
+}
+.model-empty {
+  font-size: 11px;
+  color: var(--fg-faint);
+  text-align: center;
+  padding: 16px 8px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
 }
 .model-row {
   display: flex;

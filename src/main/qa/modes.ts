@@ -131,11 +131,18 @@ export async function runDetailsTest(): Promise<void> {
   const t0 = Date.now()
   const data = await fetchConsoleDetailsNow(wid, cookie)
   const summarize = (d: NonNullable<typeof data>): Record<string, unknown> => ({
+    models: Object.fromEntries(Object.entries(d.models ?? {}).map(([k, v]) => [k, v.length])),
     series: Object.fromEntries(Object.entries(d.series ?? {}).map(([k, v]) => [k, v.length]))
   })
   process.stdout.write(`抓取耗时: ${Date.now() - t0}ms | 结果: ${data ? JSON.stringify(summarize(data), null, 1) : 'null'}\n`)
-  // 2026-11-29 起 `--details-test` 只抓时序：服务端 `usage/models` 无法按订阅周期裁，
-  // 每模型明细由产品侧从本机 db 按窗口周期聚合（不在本诊断命令里）。
+  // 服务端明细仅在本机本周期数据未就绪时兜底（滚动 30 天，非订阅周期）
+  for (const [kind, rows] of Object.entries(data?.models ?? {})) {
+    if (!rows.length) continue
+    process.stdout.write(`${kind} 明细 ${rows.length} 行（滚动 range 口径，非订阅周期）:\n`)
+    for (const r of rows.slice(0, 3)) {
+      process.stdout.write(`  ${r.model} | $${r.usageUsd.toFixed(4)} | ${r.tokens} tok | ${r.requests} 次\n`)
+    }
+  }
   for (const [kind, buckets] of Object.entries(data?.series ?? {})) {
     if (!buckets.length) continue
     const head = buckets.slice(0, 2).map((b) => `${b.t}=$${b.cost.toFixed(4)}`)

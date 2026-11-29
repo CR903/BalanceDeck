@@ -762,9 +762,9 @@ PRD / 设计 / 执行计划在 `.trellis/tasks/10-03-holo-sphere/`。
 live 实测 `since=<订阅起点>` ≡ `since=2天前`（$9.66 / 4926 次）→ 服务端钳制到约 48h，
 拿不到按订阅周期的每模型明细；`cost-by-day` 上限 30d、无历届周期数据。
 
-- [x] 下线服务端 `usage/models` 抓取链（`parseModelsResponse`/`modelsByWindowOf`/
-  `modelsRequestOf`/`USAGE_MODELS_PATH`/`MODELS_PAGE_SIZE`），`MODELS_RANGES` →
-  `SERIES_RANGES`（它同时服务时序），每轮少 3 个无效请求
+- [x] 服务端 `usage/models` 口径修正：本机本周期（`modelRowsInPeriod`）优先，
+  本机未就绪时用服务端 30 天兜底并标「最近 30 天（非订阅周期）」——不冒充周期真值，
+  也**不删数据源**（见下方发布前回归修复）
 - [x] 新增 `local-period.ts` 的 `modelRowsInPeriod`：本机 db 按 `[窗口 startAt, now)` 聚合
   每模型，本月 = 订阅周期；`modelsByWindow` / `s.models` 改用它并标「本机」
 - [x] `localWindows` 月窗口不再写「滚动 30 天」，改「本机 30 天估算（无订阅周期信息）」
@@ -775,5 +775,9 @@ live 实测 `since=<订阅起点>` ≡ `since=2天前`（$9.66 / 4926 次）→ 
 - [x] 测试：`test-local-period` 13 ✓、`test-series-view` 55 ✓、`test:ssr` 106 ✓、
   `test-structure` 480 ✓、`npm test` EXIT=0 ✓、typecheck ✓、build ✓、
   `details:test` 真实抓取 series 正常；文档门禁（knowlog）三项全绿
+- [x] **发布前回归修复（用户实测 3 bug）**：第一版删掉服务端明细链路导致冷启动无数据、
+  模型明细与趋势 tab 整块消失。恢复服务端明细作兜底；本机周期优先；
+  无数据时保留区块 + loading（`trend-empty` / `model-empty`）；趋势自动切到有数据窗口。
+  `details:test` 实测明细恢复（monthly 15 行 / $93.90 / 38885 次，已正确标注口径）
 - [ ] 真实桌面跑 `npm run uitest`（本环境 EGL 无显示会话，双口径 DOM 断言改好但未实跑）
 - [ ] 历历届周期对比：用户决定暂不做（服务端 30d 上限 + 本机 30d 保留，数据不足）

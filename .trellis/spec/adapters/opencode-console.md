@@ -133,15 +133,20 @@ alignSeries(nodes, localNodes): { timeline, srv, loc } // 按 alignKey 并集对
 - 输出沿用旧 `SsrRawWindow` / `SsrUsageWindow` 形状，只是 `raw` 多一个可选 `startAt`，
   **`officialWindows` 零破坏**
 
-### 3.3 每模型明细 —— **已下线（2026-11-29）**
+### 3.3 每模型明细 —— 本机周期优先，服务端滚动 30 天兜底
 
-`GET /console/api/usage/models` 整条链路已删除（`USAGE_MODELS_PATH` / `MODELS_RANGES` /
-`MODELS_RANGE_ROLLING` / `MODELS_PAGE_SIZE` / `parseModelsResponse` / `modelsByWindowOf` /
-`modelsRequestOf` / `mergeConsoleModels`）。原因：2026-11-29 live 复验 `since` **仍被钳制到
-约 48h**（`since=<订阅起点>` ≡ `since=2天前`，$9.66 / 4926 次），服务端只能给滚动 30 天
-累计（$100.35 / 57302 次），冒充「本月」会误导（订阅周期 meter 只有 $24.06）。
-按 §7 改由本机 `opencode.db` 按窗口 `startAt` 聚合。**不要再接回这个端点**，除非服务端
-提供真正的「按订阅周期起止」查询参数。
+`GET /console/api/usage/models` 链路**已恢复**（`USAGE_MODELS_PATH` / `MODELS_RANGES` /
+`MODELS_PAGE_SIZE` / `parseModelsResponse` / `modelsByWindowOf` / `modelsRequestOf`）。
+
+2026-11-29 第一次修复把它整条删除、明细全压到本机 db，结果冷启动/本机未采集时
+**模型明细与窗口展开表整块消失**（用户报 3 个回归）。最终形态：
+- **本机有本周期采样** → 用 `modelRowsInPeriod(local, w.startAt, now)`，订阅周期口径；
+- **本机没有** → 用服务端明细（滚动 7/30 天），行标 `source='console'`，UI 必须写
+  「最近 30 天（非订阅周期）」，不冒充订阅周期；
+- **两边都没有** → 保留区块 + 显示「同步中/等待采集」，不整块消失。
+
+⚠️ `since` 仍被钳制到约 48h（实测 `since=<订阅起点>` ≡ `since=2天前`），服务端拿不到
+按订阅周期的每模型聚合；这是兜底口径必须标注的原因，不是可以修掉的 bug。
 
 ### 3.5 用量时序 —— `GET /console/api/usage/cost-by-day`（趋势区数据源）
 
@@ -376,7 +381,9 @@ alignSeries(srvNodes, localNodes)           // → { timeline, srv, loc }
 
 ### 9.3 Contracts
 - 本月窗口 = `access.startsAt → access.endsAt`（官方权威），**不是 `now - 30d`**。
-- 每模型明细区间 `[w.startAt, now)` 左闭右开；空 → `[]`；行 `source='local'`。
+- 每模型明细区间 `[w.startAt, now)` 左闭右开；本机有本周期采样时用本机（`source='local'`）；
+  否则用服务端滚动 30 天兜底（`source='console'`，**UI 必须标注非订阅周期**）；两边皆空时
+  保留区块 + loading/空态，不整块消失（见 §3.3）。
 - 本机序列与总额用同一个 `bound`；无采样 → `null`，不补 0。
 - 双口径对齐键 = 节点**显示标签的本地日历日**（`bucketKeyOf`）；不按下标、不按 UTC 时间戳连接。
 - 服务端 `cost-by-day` 是原始成本，meter 是计费后金额；两者本就不同（实测 $39.49 vs $24.06），

@@ -110,6 +110,32 @@ npm run details:test                   # series weekly=7 桶 / monthly=24 桶，
 核查还附带发现（与本任务无关，未改）：`test-dock-hide.mjs` 用例 13 偶发 flake（全链重跑 0 失败）；
 `plan-utils.ts` 的「滚动 30 天」属 Claude 适配器，不在本任务范围。
 
+## 发布前回归修复（2026-11-29，0.1.3 打包前）
+
+用户实测报 3 个 bug：①窗口周期没有用量详情 ②冷启动/无数据时趋势连 tab 都不显示 ③模型用量整块没了。
+根因是本次第一版**把服务端 `usage/models` 链路整条删除**、明细全压到本机 db，
+且 UI 两处空态都写成 `return null`：
+
+- `opencode.ts` 的 `modelsByWindow` / `s.models` 只从本机聚合；本机未采集 → 不产出 key →
+  「显示详情」按钮与整块模型明细消失。实测快照 `hasModels=false` / `hasModelsByWindow=false`。
+- `TrendChart.tsx` 顶层 `if (!hasKnownCost(...)) return null` 把 section 外壳与窗口切换 tab
+  一起干掉；active 又优先选 primary（本月），本月没数据时即使本周有数据也整块消失。
+
+修法（按用户明确要求「冷启动先用本地、同步后用服务端、保持订阅周期、未更新用上次统计、显示 loading」）：
+
+1. **恢复服务端 `usage/models` 抓取**（`USAGE_MODELS_PATH` / `MODELS_RANGES` /
+   `parseModelsResponse` / `modelsByWindowOf` / `modelsRequestOf`）作为**兜底**，不冒充周期真值。
+2. `modelsByWindow` / `s.models`：**本机本周期优先 → 服务端 30 天兜底**（`source='console'`，
+   UI 写「最近 30 天（非订阅周期）」）；两边皆空不产出 key，UI 显示「同步中/等待采集」。
+3. `TrendPanel` 去掉顶层 return null（仅 `available.length===0 && !scanning` 才返回），
+   active 优先选**有数据**的窗口；新增 `scanning` prop，空态显示 `trend-empty`。
+4. `DetailView` 模型区块始终渲染，空时显示 `model-empty`；`WindowModels` 按 `source`
+   显示本机周期 / 服务端 30 天两种口径说明。
+
+`npm run details:test` 实测恢复：`models.weekly=7` / `models.monthly=15` 行，
+首行 deepseek-v4.1-flash $93.8957 / 38885 次（即用户最初报的数字，现已正确标注口径）。
+全链复验：typecheck 0 error、`npm test` EXIT=0、build ✓。
+
 ## 未完成 / 存疑
 
 - 本机按周期聚合的每模型明细**只有本机份额**；与 meter 的全客户端金额不相等是预期，不等同于「数据错了」。

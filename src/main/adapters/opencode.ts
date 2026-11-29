@@ -19,8 +19,8 @@ import {
 } from './opencode-cookie'
 import { BILLING_STATUS_PATH, CONSOLE_ORIGIN, buildConsoleHeaders } from './opencode-console-api'
 import type { UsageWindowKind, SsrUsageWindow, SsrRawWindow } from './opencode-cookie'
-import { fetchConsoleDetails, invalidateConsoleDetails, seriesByWindowOf } from '../opencode-details'
-import type { ConsoleDetails, ConsoleWindowStarts } from '../opencode-details'
+import { fetchConsoleDetails, invalidateConsoleDetails, modelsByWindowOf, seriesByWindowOf } from '../opencode-details'
+import type { ConsoleDetails, ConsoleModelRow, ConsoleWindowStarts } from '../opencode-details'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // OpenCode Go 同步策略 v3 —— 对齐官方控制台
@@ -485,6 +485,20 @@ function modelRows(stats: LocalStats, topN = 6): ProviderModelRow[] {
   return rows.sort((a, b) => b.cost - a.cost).slice(0, topN)
 }
 
+/** 服务端明细 → 快照行（**仅本机周期数据未就绪时兜底**，source='console' 让 UI 标「最近 30 天」） */
+function consoleRowsToModels(rows: ConsoleModelRow[], topN = 12): ProviderModelRow[] {
+  return rows
+    .filter((r) => r.usageUsd > 0)
+    .sort((a, b) => b.usageUsd - a.usageUsd)
+    .slice(0, topN)
+    .map((r) => ({ model: r.model, cost: r.usageUsd, tokens: r.tokens, requests: r.requests, source: 'console' as const }))
+}
+
+/** 窗口名 → 控制台窗口 kind（兜底取服务端明细时用） */
+function kindOfWindowName(name: string): 'rolling' | 'weekly' | 'monthly' | undefined {
+  return (Object.entries(WINDOW_NAMES) as [keyof typeof WINDOW_NAMES, string][]).find(([, n]) => n === name)?.[0]
+}
+
 /** 调试追踪（BALANCEDECK_DEBUG=1 时写入 /tmp/balancedeck-scheduler.log） */
 function debugLog(msg: string): void {
   if (!process.env.BALANCEDECK_DEBUG) return
@@ -679,16 +693,28 @@ export const opencodeAdapter: ProviderAdapter = {
       // $100.35 / 57302 次），冒充「本月」会误导；`since` 又被钳制到约 48h，按订阅
       // 周期取不到。改由本机 db 按每个窗口的官方起点 `[startAt, now)` 聚合，行标
       // 「本机」—— 本机只是本机份额，不与 meter 的全客户端口径混为一谈。
+      // 周期范围取官方 startsAt/endsAt（固定窗口）；本机历史有本周期采样就用本机
+      // （订阅周期口径），否则用服务端明细兜底（滚动 30 天，行标 console 让 UI 标注）。
+      // 两边都没有时**不产出 key**，UI 会显示 loading/空态而不是整块消失。
       const modelsByWindow: Record<string, ProviderModelRow[]> = {}
+      const consoleByWindow = modelsByWindowOf(consoleDetails, WINDOW_NAMES)
       for (const w of windows) {
         const start = w.startAt ? Date.parse(w.startAt) : NaN
-        if (!Number.isFinite(start)) continue
-        const rows = modelRowsInPeriod(local, start, nowMs)
+        const localRows = Number.isFinite(start) ? modelRowsInPeriod(local, start, nowMs) : []
+        const kind = kindOfWindowName(w.name)
+        const serverRows = kind ? consoleByWindow[w.name] : undefined
+        const rows = localRows.length ? localRows : serverRows?.length ? consoleRowsToModels(serverRows) : []
         if (rows.length) modelsByWindow[w.name] = rows
       }
       const monthlyWindow = windows.find((w) => w.name === WINDOW_NAMES.monthly)
       const monthlyStart = monthlyWindow?.startAt ? Date.parse(monthlyWindow.startAt) : NaN
-      const monthlyModels = Number.isFinite(monthlyStart) ? modelRowsInPeriod(local, monthlyStart, nowMs) : []
+      const localMonthly = Number.isFinite(monthlyStart) ? modelRowsInPeriod(local, monthlyStart, nowMs) : []
+      const serverMonthly = consoleByWindow[WINDOW_NAMES.monthly]
+      const monthlyModels = localMonthly.length
+        ? localMonthly
+        : serverMonthly?.length
+          ? consoleRowsToModels(serverMonthly)
+          : []
 
       // 分窗口用量时序（官方 cost-by-day 口径，趋势区数据源）。
       // 周/月序列是 range 全量日聚合（不带 `since`），**必须客户端裁到窗口** ——
