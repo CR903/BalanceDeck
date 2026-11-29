@@ -71,16 +71,19 @@ export const METER_FIELDS = {
 export const PERIOD_END_RESET_FIELDS: ReadonlySet<string> = new Set(['month'])
 
 /**
- * 周/月窗口对应的 `usage/models` / `usage/cost-by-day` range。
+ * 周/月**时序**（`usage/cost-by-day`）的 range。
  *
  * ⚠️ 周/月**不带 `since`**：`since` 走服务端约 48h 的短期数据路径，超过保留期的
- *    起点会被静默钳制到最近约 2 天（2026-10-11 live 实测）。所以周/月只用 range
- *    取完整日聚合，再由客户端裁到窗口边界（`seriesByWindowOf`）。range 在这里
- *    就是「整周 / 整月」的口径。
+ *    起点会被静默钳制到最近约 2 天（2026-10-11 live 实测，2026-11-29 复验仍成立：
+ *    `since=<订阅起点>` 与 `since=2天前` 返回相同）。所以周/月只用 range 取完整日聚合，
+ *    再由客户端裁到窗口边界（`seriesByWindowOf`）。
  *
- * `rolling` **不在这张表里**，它单独用 `MODELS_RANGE_ROLLING` + `since` 对齐（见下）。
+ * 2026-11-29 起 `usage/models` 抓取链路已删除 —— 服务端拿不到按订阅周期的每模型
+ * 明细，这张表现在只服务时序。
+ *
+ * `rolling` **不在这张表里**，它单独用 `SERIES_RANGE_ROLLING` + `since` 对齐（见下）。
  */
-export const MODELS_RANGES = {
+export const SERIES_RANGES = {
   weekly: '7d',
   monthly: '30d'
 } as const
@@ -90,18 +93,18 @@ export const MODELS_RANGES = {
  *
  * 端点最小 range 是 `24h`；`since` 参数让服务端从该起点开始返回
  * （2026-10-11 live 实测：`range=24h&since=5h前` ≡ `range=7d&since=5h前`）。
- * 因此 `usage/models?range=24h&since=<fiveHour.startsAt>` 能精确裁到 5 小时窗口。
+ * 因此 `usage/cost-by-day?range=24h&bucket=hour&since=<fiveHour.startsAt>` 能精确裁到 5 小时窗口。
  *
  * ⚠️ **`since` 只在窗口落在服务端约 48h 保留期内时有效**（5 小时窗口恰好落在里面）；
  *    周/月窗口起点远超保留期，带 `since` 反而被钳制到最近 2 天 —— 所以只有 rolling
- *    用它（见 `MODELS_RANGES` 与 `opencode-details.ts` 文件头）。
+ *    用它（见 `SERIES_RANGES` 与 `opencode-details.ts` 文件头）。
  *
- * ⚠️ 这**推翻**了旧结论「5 小时窗口拿不到明细、故意不映射 rolling」——
+ * ⚠️ 这**推翻**了旧结论「5 小时窗口拿不到时序、故意不映射 rolling」——
  *    那时的理由是「range 最小 24h，口径对不上」；`since` 生效后该理由不再成立。
  *    真正需要防的仍是**口径撒谎**，所以 rolling 的 `since` 必须是官方
  *    `fiveHour.startsAt`，绝不是「now - 5h」这种本地推算。
  */
-export const MODELS_RANGE_ROLLING = '24h'
+export const SERIES_RANGE_ROLLING = '24h'
 
 /**
  * 用量聚合（**不是窗口数据源**）。
@@ -114,9 +117,6 @@ export const MODELS_RANGE_ROLLING = '24h'
  */
 export const USAGE_SUMMARY_PATH = '/api/usage/summary'
 
-/** 每模型用量明细（`range` 取自 bundle 声明的枚举 `24h | 7d | 30d`，带分页） */
-export const USAGE_MODELS_PATH = '/api/usage/models'
-
 /**
  * 按天/按小时的成本时序 —— **趋势区的官方数据源**（2026-10-11 新增）。
  *
@@ -124,7 +124,7 @@ export const USAGE_MODELS_PATH = '/api/usage/models'
  * → `[{ date, totalCostMicroCents, totalTokens, totalRequests }]`
  * · `date` 为 **UTC 整点/整日**（小时桶如 `2026-10-11T04:00:00Z`，日桶为当日 00:00Z）
  * · `since` 从该起点开始返回，但**只对落在约 48h 保留期内的窗口有效**（5 小时）；
- *   周/月不带 `since`，用 range 全量 + 客户端裁到窗口（见 `MODELS_RANGES`）
+ *   周/月不带 `since`，用 range 全量 + 客户端裁到窗口（见 `SERIES_RANGES`）
  */
 export const USAGE_COST_BY_DAY_PATH = '/api/usage/cost-by-day'
 
@@ -135,11 +135,8 @@ export const USAGE_COST_BY_DAY_PATH = '/api/usage/cost-by-day'
 export const COST_BUCKETS = { hour: 'hour', day: 'day' } as const
 export type CostBucket = keyof typeof COST_BUCKETS
 
-/** 金额单位：1 USD = 1e8 microcents（`go/status` 与 `usage/models` 共用此尺度） */
+/** 金额单位：1 USD = 1e8 microcents（`go/status` 与 `cost-by-day` 共用此尺度） */
 export const USAGE_UNIT_SCALE = 1e8
-
-/** 每页条数（实测端点默认 pageSize=10，且有 pageInfo 可翻页） */
-export const MODELS_PAGE_SIZE = 50
 
 /**
  * 组织/工作区 id 通过**请求头**传递，不是路径段

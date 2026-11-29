@@ -223,5 +223,47 @@
       "docs/knowledge/frontend/architecture/view-tree-map.md"
     ],
     "hint": "渲染层视图树：单 overlay 窗四形态切换、App 单一状态持有者、read-model 读模型契约"
+  },
+  "usage/models": {
+    "docs": [
+      "docs/knowledge/main/troubleshooting/opencode-usage-cycle-scope.md"
+    ],
+    "hint": "opencode 控制台 usage/models 只给 24h/7d/30d 且 since 被钳到约 48h，无法按订阅周期取每模型明细；改用本机 db 按窗口 startAt 聚合，并标本机来源；服务端与本机口径不同要并列不要合并"
+  },
+  "SERIES_RANGES": {
+    "docs": [
+      "docs/knowledge/main/troubleshooting/opencode-usage-cycle-scope.md"
+    ],
+    "hint": "opencode 控制台 usage/models 只给 24h/7d/30d 且 since 被钳到约 48h，无法按订阅周期取每模型明细；改用本机 db 按窗口 startAt 聚合，并标本机来源；服务端与本机口径不同要并列不要合并"
+  },
+  "modelRowsInPeriod": {
+    "docs": [
+      "docs/knowledge/main/troubleshooting/opencode-usage-cycle-scope.md"
+    ],
+    "hint": "opencode 控制台 usage/models 只给 24h/7d/30d 且 since 被钳到约 48h，无法按订阅周期取每模型明细；改用本机 db 按窗口 startAt 聚合，并标本机来源；服务端与本机口径不同要并列不要合并"
+  },
+  "periodUsedOf": {
+    "docs": [
+      "docs/knowledge/main/troubleshooting/opencode-usage-cycle-scope.md"
+    ],
+    "hint": "opencode 控制台 usage/models 只给 24h/7d/30d 且 since 被钳到约 48h，无法按订阅周期取每模型明细；改用本机 db 按窗口 startAt 聚合，并标本机来源；服务端与本机口径不同要并列不要合并"
+  },
+  "since": {
+    "docs": [
+      "docs/knowledge/main/troubleshooting/opencode-usage-cycle-scope.md"
+    ],
+    "hint": "opencode 控制台 usage/models 只给 24h/7d/30d 且 since 被钳到约 48h，无法按订阅周期取每模型明细；改用本机 db 按窗口 startAt 聚合，并标本机来源；服务端与本机口径不同要并列不要合并"
+  },
+  "订阅周期": {
+    "docs": [
+      "docs/knowledge/main/troubleshooting/opencode-usage-cycle-scope.md"
+    ],
+    "hint": "opencode 控制台 usage/models 只给 24h/7d/30d 且 since 被钳到约 48h，无法按订阅周期取每模型明细；改用本机 db 按窗口 startAt 聚合，并标本机来源；服务端与本机口径不同要并列不要合并"
+  },
+  "滚动 30 天": {
+    "docs": [
+      "docs/knowledge/main/troubleshooting/opencode-usage-cycle-scope.md"
+    ],
+    "hint": "opencode 控制台 usage/models 只给 24h/7d/30d 且 since 被钳到约 48h，无法按订阅周期取每模型明细；改用本机 db 按窗口 startAt 聚合，并标本机来源；服务端与本机口径不同要并列不要合并"
   }
 }

@@ -754,3 +754,26 @@ PRD / 设计 / 执行计划在 `.trellis/tasks/10-03-holo-sphere/`。
   `--uitest`（`BD_DOCK_FAST=1`）水相关键全绿（`petBallCenterValue` / `petRingAlwaysOn` /
   `petWaterLevel` / `petWaterColumn` / `dockFluidLevel` / `dockFluidHidden` /
   `petNoRingOnBalance` / `petWinLabelBelow` / `petWindowCycle`）
+
+## 2026-11-29 第二十轮：opencode 用量按订阅周期统一口径（用户反馈）
+
+**现象**：详情「本月」才过 8 天却显示 $100.35 / 57302 次（用户最初看到 $93.90 / 38885 次）。
+**根因**：上方 meter 用订阅周期，展开的每模型明细用 `usage/models?range=30d` 滚动 30 天；
+live 实测 `since=<订阅起点>` ≡ `since=2天前`（$9.66 / 4926 次）→ 服务端钳制到约 48h，
+拿不到按订阅周期的每模型明细；`cost-by-day` 上限 30d、无历届周期数据。
+
+- [x] 下线服务端 `usage/models` 抓取链（`parseModelsResponse`/`modelsByWindowOf`/
+  `modelsRequestOf`/`USAGE_MODELS_PATH`/`MODELS_PAGE_SIZE`），`MODELS_RANGES` →
+  `SERIES_RANGES`（它同时服务时序），每轮少 3 个无效请求
+- [x] 新增 `local-period.ts` 的 `modelRowsInPeriod`：本机 db 按 `[窗口 startAt, now)` 聚合
+  每模型，本月 = 订阅周期；`modelsByWindow` / `s.models` 改用它并标「本机」
+- [x] `localWindows` 月窗口不再写「滚动 30 天」，改「本机 30 天估算（无订阅周期信息）」
+  —— 无官方边界时如实标注，不冒充周期真值
+- [x] 用量趋势从二选一改为**服务端 + 本机双口径并列**：双柱 + 两个周期内总额 +
+  双列记录表；本机序列与总额都按同一窗口边界裁切（`localSeriesNodes(bound)` /
+  `periodUsedOf`），标「口径不同，仅供核对」
+- [x] 测试：`test-local-period` 13 ✓、`test-series-view` 55 ✓、`test:ssr` 106 ✓、
+  `test-structure` 480 ✓、`npm test` EXIT=0 ✓、typecheck ✓、build ✓、
+  `details:test` 真实抓取 series 正常；文档门禁（knowlog）三项全绿
+- [ ] 真实桌面跑 `npm run uitest`（本环境 EGL 无显示会话，双口径 DOM 断言改好但未实跑）
+- [ ] 历历届周期对比：用户决定暂不做（服务端 30d 上限 + 本机 30d 保留，数据不足）

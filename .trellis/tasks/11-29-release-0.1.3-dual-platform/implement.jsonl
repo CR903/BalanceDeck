@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/guides/index.md", "reason": "发布脚本读取凭据/配置的路径必须和产品一致（external-api-integration 的 Step 6），先读思考清单"}
+{"file": "docs/knowledge/main/guides/worker-offload.md", "reason": "打包态与 dev 行为可能不同（打包态才能证明的那一半），发布前复核产物验证纪律"}

@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/adapters/opencode-console.md", "reason": "本次改的是 opencode 控制台取数口径（删 models 抓取、保留 series 并裁到订阅周期）"}
+{"file": ".trellis/spec/adapters/local-db-scan.md", "reason": "每模型明细改由本机 db 按周期聚合，沿用 LocalStats.pts 的既有口径"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "TrendPanel 改为服务端/本机双口径展示，遵循展示与取数分离"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "服务端与本机口径不同，必须显式标注来源，不得合并或冒充"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "窗口边界从主进程 ProviderWindow 传到渲染层趋势组件，需保持单一数据源"}
+{"file": ".trellis/spec/guides/external-api-integration.md", "reason": "服务端 since 钳制实测成立，删 models 抓取前需确认契约"}

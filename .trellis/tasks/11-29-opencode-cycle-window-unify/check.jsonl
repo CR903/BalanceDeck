@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "核对双口径标注是否如实，服务端原始成本与 meter 计费口径不同不得互相覆盖"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "本机按周期聚合空结果返回空数组，缺边界时不伪造周期"}
+{"file": ".trellis/spec/adapters/opencode-console.md", "reason": "回归基线：series 仍可用、models 抓取确已移除"}
+{"file": ".trellis/spec/adapters/index.md", "reason": "适配器层统一口径约束索引"}

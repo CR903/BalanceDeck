@@ -1090,6 +1090,32 @@ textarea {
    外壳（.trend / .trend-switch / .trend-chip）不动 —— 切换控件的交互语义没变。
    ⚠ 只用既有 token（--surface / --border / --track / --fg-faint / --ok/warn/danger），
      不写新的颜色字面量 —— 外部皮肤（ext:*）只吃得到这里的 var()，写字面量等于把它排除在外。 */
+/* 双口径总额（2026-11-29）：服务端 / 本机各一个数，按同一窗口周期裁切。 */
+.trend-totals {
+  display: flex;
+  gap: 18px;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--fg-faint);
+}
+.trend-total b {
+  margin-left: 5px;
+  font-size: 13px;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.trend-total.srv b {
+  color: var(--ok);
+}
+.trend-total.local b {
+  color: var(--warn);
+}
+.trend-note {
+  margin: 0 0 8px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--fg-faint);
+}
 .trend-switch {
   display: flex;
   align-items: center;
@@ -1145,9 +1171,12 @@ textarea {
 .trend-bar {
   fill: color-mix(in srgb, var(--ok) 72%, var(--track));
 }
-/* 峰值一档（本轮最大花费的桶）—— 与其余柱区分，用户一眼看到「哪天/哪小时最费」 */
-.trend-bar.peak {
-  fill: var(--ok);
+/* 双口径（2026-11-29）：服务端主色 --ok、本机次色 --warn，都是既有令牌，新皮肤零代码。 */
+.trend-bar.srv {
+  fill: color-mix(in srgb, var(--ok) 72%, var(--track));
+}
+.trend-bar.local {
+  fill: color-mix(in srgb, var(--warn) 62%, var(--track));
 }
 .trend-axis-label {
   font-size: 8px;
@@ -1161,6 +1190,22 @@ textarea {
   margin-top: 6px;
   font-size: 10px;
   color: var(--fg-faint);
+}
+.trend-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.trend-key::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--ok);
+}
+.trend-key.local::before {
+  background: var(--warn);
 }
 
 /* ── 逐节点明细 ──
@@ -1181,6 +1226,11 @@ textarea {
   gap: 8px;
   align-items: baseline;
   padding: 4px 9px;
+}
+/* 双口径时多一列「本机用量」 */
+.trend[data-dual='1'] .trend-records-head,
+.trend[data-dual='1'] .trend-records-row {
+  grid-template-columns: 74px 1fr 1fr auto auto;
 }
 .trend-records-head {
   position: sticky;
@@ -1247,6 +1297,13 @@ textarea {
   display: flex;
   flex-direction: column;
   animation: card-in 220ms var(--ease) both;
+}
+/* 每模型明细的来源/周期标注（2026-11-29 起为本机按窗口周期聚合） */
+.wmodels-scope {
+  font-size: 10px;
+  color: var(--fg-faint);
+  line-height: 1.4;
+  margin-bottom: 4px;
 }
 .wmodels-head,
 .wmodels-row {

@@ -117,6 +117,17 @@ app.whenReady().then(async () => {
     if (monthStart) console.log(`  裁到月起点后              : $${inMonthCost.toFixed(2)} / ${inMonthReq} 次`)
   }
 
+  console.log('\n══ 订阅周期 / 历届周期可行性 ══')
+  console.log('  go/status 顶层 keys:', status ? Object.keys(status).join(', ') : '(无)')
+  console.log('  access keys:', access ? Object.keys(access).join(', ') : '(无)')
+  for (const range of ['30d', '60d', '90d', '180d']) {
+    const r = await getJson(`cost-by-day ${range}`, `${ORIGIN}/api/usage/cost-by-day?range=${range}&bucket=day`, H)
+    if (Array.isArray(r)) {
+      console.log(`  cost-by-day range=${range}: ${r.length} 桶` +
+        (r.length ? `，${r[0].date} … ${r[r.length - 1].date}` : ''))
+    }
+  }
+
   console.log('\n判读：③≈① ⇒ since 可用，可让明细按周期取数；③≈② ⇒ since 仍被钳制到 ~48h，只能换口径或标注。')
   app.quit()
 }).catch((e) => { console.error(e); app.quit() })

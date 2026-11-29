@@ -2948,10 +2948,13 @@ console.log('\nM. opencode 详情页 v2：序列视图 / 余额块 / 测试接�
   const pkg = JSON.parse(read('package.json'))
 
   // ① 序列视图：柱 + 横轴 + 两个来源标签，且旧热力图接线/7-30 切换已退役
-  ok(/className=\{`trend-bar\$\{/.test(trend), 'M1 序列图渲染 .trend-bar（删掉柱体即红）')
+  ok(/className="trend-bar srv"/.test(trend) && /className="trend-bar local"/.test(trend),
+    'M1 序列图渲染服务端/本机双柱（删掉任一柱即红）')
   ok(/trend-axis/.test(trend) && /trend-axis-label/.test(trend), 'M2 序列图有横轴与节点标签')
   ok(/from '\.\/seriesView'/.test(trend), 'M3 序列计算走纯函数模块 seriesView（内联口径即漂）')
-  ok(/'官方'/.test(trend) && /'本机估算'/.test(trend), 'M4 来源两态标注（官方 / 本机估算）')
+  ok(/服务端/.test(trend) && /本机/.test(trend), 'M4 双口径来源标注（服务端 / 本机，不再二选一）')
+  ok(/trend-totals/.test(trend) && /periodUsedOf/.test(trend) && /bound/.test(trend),
+    'M4b 两个周期内总额同源裁切（trend-totals + 本机周期合计）')
   ok(!/from '\.\/usageHeatmap'/.test(trend) && !/DAY_CHOICES\s*=/.test(trend),
     'M5 旧热力图接线与 7/30 天切换已退役（回来一个即红）')
 
@@ -2978,6 +2981,22 @@ console.log('\nM. opencode 详情页 v2：序列视图 / 余额块 / 测试接�
   const seriesCode = stripTsComments(series)
   ok(!/from 'react'|from 'electron'|document\.|window\./.test(seriesCode),
     'M14 seriesView 是纯模块（无 React / electron / DOM）')
+
+  // ⑥ 每模型明细的**接线边界**（2026-11-29）：纯函数套件只测算法，用哪个 startAt 调用
+  //    在 opencode.ts 里 —— 改成 w.resetAt 时纯函数测试全绿，必须有接线守卫。
+  //    ⚠ 先切片再断言（整文 grep 会被注释里的 w.startAt 喂绿），且切片要有前置断言。
+  const opencode = read('src/main/adapters/opencode.ts')
+  const modelsSlice = opencode.slice(
+    opencode.indexOf('const modelsByWindow'),
+    opencode.indexOf('const monthlyWindow')
+  )
+  ok(modelsSlice.length > 0, 'M15 前置：modelsByWindow 接线片段可定位')
+  ok(modelsSlice.includes('w.startAt') && modelsSlice.includes('modelRowsInPeriod(local, start, nowMs)'),
+    'M16 每模型明细按官方窗口起点 w.startAt 聚合（改成 resetAt 即红）')
+
+  // ⑦ 新增纯函数套件必须接进 test 链，否则 AC5 的新断言永不执行（本轮踩过 orphan 测试）
+  ok(pkg.scripts['test:local-period'] === 'node scripts/test-local-period.mjs', 'M17 test:local-period 已接线')
+  ok(/test:local-period/.test(pkg.scripts.test), 'M18 test 链包含 test:local-period')
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

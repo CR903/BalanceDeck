@@ -293,12 +293,13 @@ const deps = depsOf(histFn) ?? ''
 
 // 空数据 → 不渲染（不是渲染一个空壳）；未知花费的桶 → 不画柱
 {
-  ok(/if \(!available\.some\(/.test(tcSrcAll),
+  ok(/available\.length === 0\) return null/.test(tcSrcAll),
     'G6 TrendPanel 在「一个可画的窗口都没有」时返回 null（界面上什么都不显示，不是空壳）')
-  ok(/nodes\.length === 0\) return null/.test(tcSrcAll), 'G7 SeriesChart 收到空节点返回 null')
+  ok(/timeline\.length === 0\) return null/.test(tcSrcAll), 'G7 SeriesChart 收到空节点返回 null')
   // ⚠ 「有官方序列 key」不等于「有节点」；反过来「官方给了空数组」是确认无用量，也不能退回本机。
   //   本机兜底时首桶无基准 → cost=null → 不画柱：画一根贴地柱 = 把「算不出」混成「没花钱」。
-  ok(/\{h > 0 && \(/.test(tcSrcAll), 'G8 未知花费（cost=null）的桶不画柱（缺口可见，不补 0）')
+  ok(/hs > 0 && srv/.test(tcSrcAll) && /hl > 0 && loc/.test(tcSrcAll),
+    'G8 双口径下未知花费（cost=null）的桶不画柱（缺口可见，不补 0）')
 }
 
 // ═══ H. bucketByDay 的绝对量字段 ═══════════════════════════════════════════════

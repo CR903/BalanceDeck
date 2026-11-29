@@ -457,7 +457,7 @@ export async function runUiTest(
    *   2026-10-11 的重构把它换成了「窗口驱动的柱状序列」——`.trend-cell` / `.trend-head`
    *   在全仓零命中（**它们从来没被写出来过**）。真实 DOM 是：
    *     `.trend[data-window][data-bucket]`（TrendChart.tsx:58）
-   *     `.trend-chart`（SVG，:60）/ `.trend-axis`（:66）/ `.trend-bar`（`.peak` = 峰值柱，:77）
+   *     `.trend-chart`（SVG，:60）/ `.trend-axis`（:66）/ `.trend-bar.srv`（服务端）/ `.trend-bar.local`（本机，2026-11-29 双口径）
    *     `.trend-records` + `-head` + `-row` + `-date/-used/-tokens/-req`（:125-143）
    *     `.trend-switch` / `.trend-switch-group` / `.trend-chip`（`.on` = 当前窗口，:217-223）
    *   样式出处：skins.css:1135-1218。
@@ -485,11 +485,12 @@ export async function runUiTest(
       hasChart: chart !== null,
       win: host ? host.getAttribute('data-window') : null,
       bucket: host ? host.getAttribute('data-bucket') : null,
-      source: sec ? (sec.querySelector('.section-title .tag')?.textContent || '') : '',
+      totals: sec ? [...sec.querySelectorAll('.trend-total')].map((e) => e.textContent.trim()).join(' | ') : '',
       chips: [...root.querySelectorAll('.trend-chip')].map(b => b.textContent.trim()),
       chipOn: chipOn.length === 1 ? chipOn[0].textContent.trim() : '',
       bars: bars.length,
-      peaks: root.querySelectorAll('.trend-bar.peak').length,
+      srvBars: root.querySelectorAll('.trend-bar.srv').length,
+      localBars: root.querySelectorAll('.trend-bar.local').length,
       fills: [...new Set(bars.map(b => getComputedStyle(b).fill))],
       barW: barRect ? +barRect.width.toFixed(2) : null,
       barH: barRect ? +barRect.height.toFixed(2) : null,
@@ -503,7 +504,7 @@ export async function runUiTest(
   })()`
   /** 探针结果 → 一行几何摘要（`--uitest` 的 JSON 里能直接读，不用再去解析整块） */
   const trendGeomOf = (p: Record<string, unknown>): string =>
-    `win=${p.win}/${p.bucket} chart=${p.chartW}x${p.chartH} bar=${p.barW}x${p.barH} bars=${p.bars} peak=${p.peaks} recs=${p.recRows} maxH=${p.recMaxH} h=${p.recH} scrollH=${p.recScrollH}`
+    `win=${p.win}/${p.bucket} chart=${p.chartW}x${p.chartH} bar=${p.barW}x${p.barH} bars=${p.bars} srv=${p.srvBars} local=${p.localBars} recs=${p.recRows} totals=${String(p.totals)} maxH=${p.recMaxH} h=${p.recH} scrollH=${p.recScrollH}`
 
   // 「第一张卡是谁」——`--shots` 走查拍详情页点的就是它（shots.ts:51 的
   // `document.querySelector('.pcard')`）。2-detail 截图里没有任何绿色系色块，先看
@@ -539,12 +540,12 @@ export async function runUiTest(
       const host = document.querySelector('.trend')
       const section = [...document.querySelectorAll('.section')]
         .find((s) => (s.querySelector('.section-title')?.textContent || '').includes('用量趋势'))
-      const tag = section ? (section.querySelector('.section-title .tag')?.textContent || '') : ''
+      const totals = section ? [...section.querySelectorAll('.trend-total')].map(e => e.textContent.trim()).join(' | ') : ''
       return JSON.stringify({
         hasChart: chart !== null,
         bars: chart ? chart.querySelectorAll('.trend-bar').length : -1,
         records: document.querySelectorAll('.trend-records-row').length,
-        source: tag,
+        totals,
         hostClass: host ? host.className : ''
       })
     })()`)) as string
@@ -552,10 +553,10 @@ export async function runUiTest(
       hasChart?: boolean
       bars?: number
       records?: number
-      source?: string
+      totals?: string
       hostClass?: string
     }
-    r.trendSource = ci.source || 'none'
+    r.trendTotals = ci.totals || 'none'
     const isBalance = (await exec(`(() => {
       const t = document.querySelector('.kind-tag')
       return t ? (t.textContent || '').includes('余额') : false
@@ -636,7 +637,7 @@ export async function runUiTest(
     r.detailBack = 'skipped:no-card'
     r.trendChart = 'skipped:no-card'
     r.trendBars = 'skipped:no-card'
-    r.trendSource = 'skipped:no-card'
+    r.trendTotals = 'skipped:no-card'
     r.creditRow = 'skipped:no-card'
     r.detailRefreshSpin = 'skipped:no-card'
     r.trendRealProbe = 'skipped:no-card'
@@ -657,8 +658,8 @@ export async function runUiTest(
   //   依赖真实数据（与 1216 行 savedSnapshots 同一纪律）。
   {
     /**
-     * 官方序列夹具。末桶是**唯一**最大值 → 恰好一根 `.trend-bar.peak`；普通柱与峰值柱
-     * 同时在场上，色值断言才有对象可比（只有一种 fill 时「色值不同」是恒假的）。
+     * 官方序列夹具。双口径色值用临时 SVG 探针比 `.trend-bar.srv` / `.trend-bar.local`
+     * 两条 CSS 规则的 fill；本机历史不在快照夹具里，柱体只有服务端一侧。
      */
     const trendBuckets = (gran: 'hour' | 'day', n: number): Record<string, unknown>[] =>
       Array.from({ length: n }, (_, i) => ({
@@ -715,8 +716,8 @@ export async function runUiTest(
         'no-trend-host',
         { budgetMs: 3000 }
       )
-      // ② 记录表结构：表头四列 + 至少一行 + 每行四列齐全。列名逐列判（不是「有表就行」）——
-      //    `.trend-records-date/-used/-tokens/-req` 少一个都会让「这行在说什么」无从判断。
+      // ② 记录表结构：表头 4/5 列（单机/双口径）+ 至少一行 + 每行关键列齐全。
+      //    列名逐列判（不是「有表就行」）—— 少一个都会让「这行在说什么」无从判断。
       r.trendRecords = await pollAssert(
         `(() => {
           const t = document.querySelector('.card.detail .trend-records')
@@ -724,27 +725,31 @@ export async function runUiTest(
           const head = t.querySelector('.trend-records-head')
           const cols = head ? head.querySelectorAll('[role=columnheader]').length : 0
           const rows = [...t.querySelectorAll('.trend-records-row')]
-          if (cols !== 4 || rows.length === 0) return false
+          if ((cols !== 4 && cols !== 5) || rows.length === 0) return false
           return rows.every(r => r.querySelector('.trend-records-date')
             && r.querySelector('.trend-records-used')
             && r.querySelector('.trend-records-tokens')
-            && r.querySelector('.trend-records-req'))
+            && r.querySelector('.trend-records-req')
+            && (cols !== 5 || r.querySelector('.trend-records-local')))
         })()`,
         'no-records',
         { budgetMs: 2000 }
       )
-      // ③ 色值**机械可分辨**：普通柱与峰值柱的 computed fill 必须不同，且场上至少两种 fill。
-      //    ⚠ 这**只**验证「两条 CSS 规则没有塌成同一条」。「人眼是否看得出差别」不是本任务
-      //      能判的（实测：两者 RGB 只差个位数、亮度差约 3，真正拉开的是 alpha 0.77 vs 1
-      //      —— 见 trendBarColorList 的实测值，感知结论留给用户走查）。
+      // ③ 双口径色值机械可分辨：`.trend-bar.srv` 与 `.trend-bar.local` 两条 CSS 规则的
+      //    computed fill 必须不同（本机柱不在快照夹具里，用临时 SVG 探针读它的规则）。
       r.trendBarColors = await pollAssert(
         `(() => {
-          const bars = [...document.querySelectorAll('.card.detail .trend-bar')]
-          if (bars.length < 2) return false
-          const normal = bars.filter(b => !b.classList.contains('peak')).map(b => getComputedStyle(b).fill)
-          const peak = bars.filter(b => b.classList.contains('peak')).map(b => getComputedStyle(b).fill)
-          if (normal.length === 0 || peak.length === 0) return false
-          return new Set([...normal, ...peak]).size >= 2 && !normal.includes(peak[0])
+          const svg = document.querySelector('.card.detail .trend-chart')
+          const srv = document.querySelector('.card.detail .trend-bar.srv')
+          if (!svg || !srv) return false
+          const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+          rect.setAttribute('class', 'trend-bar local')
+          rect.setAttribute('width', '1'); rect.setAttribute('height', '1')
+          svg.appendChild(rect)
+          const localFill = getComputedStyle(rect).fill
+          rect.remove()
+          const srvFill = getComputedStyle(srv).fill
+          return !!localFill && localFill !== 'none' && srvFill !== localFill
         })()`,
         'bar-colors',
         { budgetMs: 2000 }

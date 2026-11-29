@@ -11,7 +11,7 @@
 改任何与 opencode 控制台相关的代码前读这份。涉及四类改动：
 
 - 抓配额窗口百分比（余额板主显示）
-- 抓每模型明细（详情页）
+- 抓用量时序（详情页趋势区）。**每模型明细自 2026-11-29 起不再走控制台端点**，改由本机 db 按窗口周期聚合（见 §7）
 - 授权会话的建立与校验
 - 上述任何一条的**错误提示**（提示语错 = 用户不知道该做什么）
 
@@ -26,16 +26,16 @@ ORGS_PATH             // '/api/orgs'
 GO_STATUS_PATH        // '/api/go/status'        ← 配额窗口（meter 带 startsAt）
 BILLING_STATUS_PATH   // '/api/billing/status'   ← 额外可用额度/余额（v2 已接线，只读展示）
 USAGE_SUMMARY_PATH    // '/api/usage/summary'    ← 不是窗口源！仅授权探针
-USAGE_MODELS_PATH     // '/api/usage/models'     ← 每模型明细
-USAGE_COST_BY_DAY_PATH// '/api/usage/cost-by-day' ← 用量时序（趋势区数据源）
+USAGE_COST_BY_DAY_PATH// '/api/usage/cost-by-day' ← 用量时序（趋势区数据源，唯一保留的用量端点）
+// ⚠ USAGE_MODELS_PATH 已于 2026-11-29 删除 —— 服务端拿不到按订阅周期的每模型明细
 ORG_ID_HEADER         // 'x-org-id'
 USAGE_UNIT_SCALE      // 1e8  → 1 USD = 1e8 microcents
 METER_FIELDS          // { fiveHour:'rolling', week:'weekly', month:'monthly' }
 PERIOD_END_RESET_FIELDS // Set(['month'])   ← month 的 reset 回落 endsAt、start 回落 access.startsAt
-MODELS_RANGES         // { weekly:'7d', monthly:'30d' }  ← 周/月用 range 全量，**不带 since**
-MODELS_RANGE_ROLLING  // '24h'  ← 仅 rolling 用 range=24h + since=<fiveHour.startsAt> 对齐
-COST_BUCKETS          // { hour:'hour', day:'day' }  → COST_BUCKETS: 窗口 rolling=hour，周/月=day
-MODELS_PAGE_SIZE      // 50
+SERIES_RANGES         // { weekly:'7d', monthly:'30d' }  ← 周/月时序 range 全量，**不带 since**
+SERIES_RANGE_ROLLING  // '24h'  ← 仅 rolling 时序用 range=24h + since=<fiveHour.startsAt>
+COST_BUCKETS          // { hour:'hour', day:'day' }  → 窗口 rolling=hour，周/月=day
+// ⚠ MODELS_RANGES / MODELS_RANGE_ROLLING / MODELS_PAGE_SIZE 已随 models 链路一并删除
 
 buildConsoleHeaders(cookie: string, orgId?: string | null): Record<string, string>
 findOrgId(text: string): string | null
@@ -55,19 +55,26 @@ parseGoStatus(body: unknown, nowMs: number): {
 windowStartIso(raw, kind, nowMs): string | undefined      // 官方 startsAt 优先，缺失才 resetAt-span 反推
 
 // src/main/opencode-details.ts
-parseModelsResponse(body: unknown): ConsoleModelRow[]
 parseCostByDay(body: unknown, bucket: CostBucket): UsageBucket[]   // 升序；容忍未知键/坏行；**缺金额 → 跳过该桶**
-modelsByWindowOf(details, windowNames): Record<string, ConsoleModelRow[]>   // 纯映射；空数组保留、缺失不产出
-modelsRequestOf(kind, starts): { range; since? } | null            // 窗口 → models 请求口径（纯函数）
 seriesRequestOf(kind, starts): { range; bucket; since? } | null    // 窗口 → cost-by-day 请求口径（纯函数）
 seriesByWindowOf(details, windows: SeriesWindowBound[]): Record<string, UsageBucket[]>
 //   纯映射 + **裁到窗口**：`windows` 逐项 `{kind,name,startAt?,resetAt?,spanMs}`；
 //   保留与 `[startAt, resetAt)` 相交的桶（`startAt` 缺 → `resetAt - spanMs` 反推）；
-//   空数组保留 key、缺失不产出 key（契约同 modelsByWindowOf）
+//   空数组保留 key、缺失不产出 key
 fetchConsoleDetails(wid, cookie, starts: ConsoleWindowStarts): ConsoleDetails | null
-//   ConsoleDetails = { models?: Partial<Record<'rolling'|'weekly'|'monthly', ConsoleModelRow[]>>
-//                      series?: Partial<Record<'rolling'|'weekly'|'monthly', UsageBucket[]>> }
-//   规则：**key 不存在 = 抓取失败**（渲染层退回本机）；key 存在但空数组 = 官方确认该窗口无用量。
+//   ConsoleDetails = { series?: Partial<Record<'rolling'|'weekly'|'monthly', UsageBucket[]>> }
+//   ⚠ 2026-11-29 起**无 models 字段**；规则：**key 不存在 = 抓取失败**（渲染层用本机）；
+//      key 存在但空数组 = 官方确认该窗口无用量。
+
+// src/main/adapters/local-period.ts（每模型明细的唯一来源）
+modelRowsInPeriod(stats: LocalStats | null, sinceMs: number, nowMs: number, topN = 6): ProviderModelRow[]
+//   本机 pts 按 `[sinceMs, nowMs)` 左闭右开裁切后按 model 聚合，source='local'；空 → []
+
+// src/renderer/src/seriesView.ts
+localSeriesNodes(points, windowName, now, bound?: SeriesWindowBound): SeriesNode[]  // 有 startAt 按周期裁，否则退回 30d
+periodUsedOf(points, bound, now): number | null        // 周期内最后一个已知 used；无采样 → null（不补 0）
+bucketKeyOf(t, granularity): string                    // 本地日历日 / 小时，双口径对齐键
+alignSeries(nodes, localNodes): { timeline, srv, loc } // 按 alignKey 并集对齐，不按下标
 ```
 
 ## 3. Contracts
@@ -126,39 +133,15 @@ fetchConsoleDetails(wid, cookie, starts: ConsoleWindowStarts): ConsoleDetails | 
 - 输出沿用旧 `SsrRawWindow` / `SsrUsageWindow` 形状，只是 `raw` 多一个可选 `startAt`，
   **`officialWindows` 零破坏**
 
-### 3.3 每模型明细 —— `GET /console/api/usage/models`
+### 3.3 每模型明细 —— **已下线（2026-11-29）**
 
-```
-?range=7d|30d&page=1&pageSize=50     （端点支持 24h|7d|30d，默认 pageSize=10）
-```
-
-```jsonc
-{ "items": [ { "model": "deepseek-flash", "provider": "opencode-go",
-               "totalRequests": "4357", "totalInputTokens": "18089708",
-               "totalOutputTokens": "3193794", "totalCacheReadTokens": "858154621",
-               "totalCacheWrite5mTokens": "0", "totalCacheWrite1hTokens": "0",
-               "totalCostMicroCents": "1180850167" } ],
-  "pageInfo": { … } }
-```
-
-`ConsoleModelRow = { model, provider, usageUsd, tokens, requests }`
-
-- `tokens` = input + output + cacheRead + cacheWrite5m + cacheWrite1h，**服务端口径**
-- ⚠️ **没有 per-model 的 `quota` / `percent`**。旧 DOM 版能从表头读到，新接口没有。
-  这两个字段已从 `ConsoleModelRow` **删除**（不是填 0）—— 填 0 会渲染成「$0 / 0%」
-- ⚠️ **`since` 只对「窗口落在约 48h 保留期内」的场景有效**（5 小时；2026-10-11 live 实测纠错）：
-  超过保留期的 `since` 会被服务端**静默钳制到最近约 2 天**。所以：
-  - **rolling**：`range=24h&since=<fiveHour.startsAt>` —— 窗口在保留期内，准确；这是 5 小时
-    明细唯一正确的取法（推翻了 v1「5 小时没有明细是正确行为」）。
-  - **weekly/monthly**：`range=7d|30d`，**不带 `since`** —— 整周/整月口径。
-    带任意旧起点（实测 `range=7d&since=10-05` ≡ `since=10-09`）只会得到最近 2 天的模型。
-  - **口径纪律**：rolling 的 `since` 必须是官方 `startsAt`，绝不是「now - 5h」本地推算。
-  - 映射固定在纯函数 `modelsRequestOf` / `seriesRequestOf` 里，有单测钉住（N 段）。
-- 401/403 → 静默降级为空明细（增强项，不该让整轮采集失败），但**必须记日志**
-- **key 语义（与 §3.5 一致）**：抓取成功就产出 `models[窗口kind]`（**空数组也保留**，
-  表示「官方确认该窗口无已用模型」）；抓取失败才不产出该 key。快照映射由纯函数
-  `modelsByWindowOf` 完成（三条契约有单测钉住），**不要**在 `collect()` 里内联
-  `if (rows.length)` —— 那会把「确认没有」与「拿不到」压成同一态。
+`GET /console/api/usage/models` 整条链路已删除（`USAGE_MODELS_PATH` / `MODELS_RANGES` /
+`MODELS_RANGE_ROLLING` / `MODELS_PAGE_SIZE` / `parseModelsResponse` / `modelsByWindowOf` /
+`modelsRequestOf` / `mergeConsoleModels`）。原因：2026-11-29 live 复验 `since` **仍被钳制到
+约 48h**（`since=<订阅起点>` ≡ `since=2天前`，$9.66 / 4926 次），服务端只能给滚动 30 天
+累计（$100.35 / 57302 次），冒充「本月」会误导（订阅周期 meter 只有 $24.06）。
+按 §7 改由本机 `opencode.db` 按窗口 `startAt` 聚合。**不要再接回这个端点**，除非服务端
+提供真正的「按订阅周期起止」查询参数。
 
 ### 3.5 用量时序 —— `GET /console/api/usage/cost-by-day`（趋势区数据源）
 
@@ -188,12 +171,12 @@ fetchConsoleDetails(wid, cookie, starts: ConsoleWindowStarts): ConsoleDetails | 
 
 ### 3.4 失败语义：两条路径不同（设计决定）
 
-| | 窗口（`opencode-cookie.ts`） | 明细（`opencode-details.ts`） |
+| | 窗口（`opencode-cookie.ts`） | 时序（`opencode-details.ts`） |
 |---|---|---|
 | 请求方式 | `ctx.request`（**经采集引擎**） | 原生 `fetch`（**不经**） |
 | 理由 | 参与可达性记账与离线判定 | 挂掉**不该**让 opencode 被判「离线」 |
 | 串/并 | 单发 | **串行** + 失败重试一次 |
-| 失败后果 | 快照退到本机估算并标 `local` | 该窗口明细缺失 |
+| 失败后果 | 快照退到本机估算并标 `local` | 该窗口序列 key 缺失 → 趋势只画本机一侧 |
 
 ## 4. Validation & Error Matrix
 
@@ -207,13 +190,11 @@ fetchConsoleDetails(wid, cookie, starts: ConsoleWindowStarts): ConsoleDetails | 
 | 200 但 meter 全不认识 | `unknownMeters` 非空 | 抛「控制台接口结构已变（出现未知计费项：…）」 |
 | 200 但无任何窗口 | — | 抛「未返回任何计费窗口（会话可能已失效，请重新授权）」 |
 | 有 `usage` 但算不出百分比（`limit` 缺失或为 0） | — | **不产出窗口**，由 `opencode.ts` 提示「百分比不可用（控制台未给限额）」 |
-| 明细某 range 失败 | 任意 | 重试一次；仍失败则该窗口 key 缺失 + 日志 |
-| 时序某窗口失败 | 任意 | 同上；该窗口 `series` key 缺失 → 渲染层退回本机并标注「本机估算」 |
-| **周/月请求带了 `since`**（超 ~48h 保留期） | 200 | 服务端**静默钳制到最近约 2 天** → 序列只剩 2 桶、模型只剩 2 天的。**禁止**：周/月一律不带 `since`（`modelsRequestOf`/`seriesRequestOf` 钉住）；周/月序列客户端裁到窗口 |
+| 时序某窗口失败 | 任意 | 重试一次；仍失败则该窗口 `series` key 缺失 + 日志，趋势只画本机一侧 |
+| **周/月请求带了 `since`**（超 ~48h 保留期） | 200 | 服务端**静默钳制到最近约 2 天** → 序列只剩 2 桶。**禁止**：周/月一律不带 `since`（`seriesRequestOf` 钉住）；周/月序列客户端裁到窗口 |
 | 运维/结构变更致 `since` 语义再变 | — | 表现是「窗口序列桶数 < 窗口应有天数」而非报错 → live 复核（`--details-test`）比对桶数，不要只信 200 |
-| 明细 401/403 | — | 不重试，静默降级为空 + 日志 |
-| 时序 401/403 | — | 同上（不重试） |
-| 官方确认无明细/无用量 | 200 + 空数组 | `models`/`series` 该 key 为 `[]` → 渲染层**不**退回本机（那是「确认没有」，不是「拿不到」） |
+| 时序 401/403 | — | 不重试，静默降级为空 + 日志 |
+| 官方确认无用量 | 200 + 空数组 | `series` 该 key 为 `[]` → 渲染层**不**退回本机（那是「确认没有」，不是「拿不到」） |
 | 时序非空响应但全行缺必填金额 | 200 + 非空数组且解析出 0 桶 | **不设该 `series` key**（结构可能已变）+ 日志 → 渲染层按「拿不到」处理，**不得**冒充「官方确认无用量」 |
 | billing 失败 | 任意 | `extraCredit` 不产出 → 详情页整块不显示（不显示 0） |
 
@@ -225,9 +206,8 @@ fetchConsoleDetails(wid, cookie, starts: ConsoleWindowStarts): ConsoleDetails | 
 **Good**（实测真实账号，2026-10-11 三窗口口径）
 ```
 本周: used=5.05884411 limit=30 pct=16.9 note='控制台'
-detail=明细分窗 key=['5 小时','本周','本月']   ← rolling=24h+since；周/月=7d/30d（无 since）
 series=时序分窗 key=['5 小时','本周','本月']   ← rolling=hour+since；周/月=day 全量后**裁到窗口**
-models: deepseek-flash $11.8085 tokens=879438123 requests=4357 source='console'
+modelsByWindow=本机按各窗口 startAt 聚合（本月 = 订阅周期），行 source='local'
 extraCredit: available=5.00 balance=0
 ```
 
@@ -256,10 +236,12 @@ deepseek-flash  $11.81  —  本机 880.1M     ← 标题说控制台，标签�
 
 ## 6. Tests Required
 
-`npm run test:ssr` —— **133 项 0 失败**。`scripts/test-ssr-parser.mjs`，
-用 `loadTs()` 加载**真源码**，fixture 取自真实响应（脱敏）。
-`npm run test:series-view` —— 47 项，覆盖 `seriesView.ts`（官方搬运 / 本机重置感知增量 /
-`bucketByHour`）与「官方优先、本机回退必标注」的结构切片。
+`npm run test:ssr` —— **106 项 0 失败**。`scripts/test-ssr-parser.mjs`，
+用 `loadTs()` 加载**真源码**，fixture 取自真实响应（脱敏）；models 段已随端点删除。
+`npm run test:series-view` —— **64 项**，覆盖 `seriesView.ts`（官方搬运 / 本机按边界裁切 /
+`alignSeries` 双口径同日对齐 / `bucketByHour`）与双口径标注的结构切片。
+`npm run test:local-period` —— **13 项**，覆盖 `modelRowsInPeriod` 的左闭右开、脏边界、
+topN、空结果（2026-11-29 新增，已接入 `npm test` 链）。
 
 | 组 | 断言点 | 抓到过的回归 |
 |---|---|---|
@@ -271,14 +253,18 @@ deepseek-flash  $11.81  —  本机 880.1M     ← 标题说控制台，标签�
 | E / E2 | 异常输入不抛；**「花了钱算不出百分比」不报 0%** | 撒谎的 0% → 2 项失败 |
 | E3 | `resetInSec = 0` 表示"未知"；非法 `resetsAt` 视同缺失 | 垃圾秒数 |
 | F | 满额 / 超额钳位 | 出现 133% |
-| G2 | **`MODELS_RANGES` 周/月档 + `MODELS_RANGE_ROLLING='24h'`** | 拿 30d 冒充 7d → 3 项失败 |
+| G2 | **`SERIES_RANGES` 周/月档 + `SERIES_RANGE_ROLLING='24h'`** | 拿 30d 冒充 7d → 3 项失败 |
 | G2b | `USAGE_COST_BY_DAY_PATH` / `COST_BUCKETS` | 趋势源写错 |
 | G3 | 端点常量、`x-org-id` 头带/不带、`PERIOD_END_RESET_FIELDS` | 丢必需头 → 1 项失败 |
-| H–J | 明细解析、**不产出 `quotaUsd`/`percent`**、异常输入 | 字段回潮 |
 | K | **`parseCostByDay`** 升序 / 未知键 / 坏行跳过 / 空数组合法 / **缺金额跳过该桶（不补 0）** | 趋势解析 |
-| L | **`modelsByWindowOf` / `seriesByWindowOf`**：三窗口 key 都产出、**空数组保留 key**、缺失不产出 | 5 小时明细丢失 / 空数组被压成缺失 |
+| L | **`seriesByWindowOf`**：三窗口 key 都产出、**空数组保留 key**、缺失不产出 | 空数组被压成缺失 |
 | M | **`seriesByWindowOf` 窗口裁剪**：周=整周 7 桶（修复前 2）、窗口外桶裁掉、自然周前驱桶排除、rolling/月的边界不完整桶**保留**、缺 startAt 反推、无边界不裁、空数组保留 | 周/月序列只剩 2 天；把上一周算进来 |
-| N | **`modelsRequestOf` / `seriesRequestOf`**：rolling=24h+since；**周/月 range 全量且不带 since**；rolling 缺起点 → null | 周/月被塞回 `since` → 静默只剩 2 天（R1/R2 的核心） |
+| N | **`seriesRequestOf`**：rolling=24h+since；**周/月 range 全量且不带 since**；rolling 缺起点 → null | 周/月被塞回 `since` → 静默只剩 2 天 |
+| local-period A/B | `modelRowsInPeriod` 左闭右开、按 model 聚合、topN、空/脏值 → [] | 拿 30 天冒充订阅周期 |
+| G2 (series-view) | `localSeriesNodes(bound)` 按订阅起点裁、`periodUsedOf` 无采样 → null | 本机也用 30 天，双口径不在同一周期 |
+| G3 (series-view) | `alignSeries` 按本地日历日并集对齐，不按下标 | 服务端 UTC 桶与本机本地桶错位，核对是假的 |
+| structure M15/M16 | 切片断言 `w.startAt` 传给 `modelRowsInPeriod` | 换成 `w.resetAt` 时纯函数测试全绿（接线盲区） |
+| structure M17/M18 | 新测试脚本必须接进 `npm test` 链 | 孤儿测试永不执行 |
 
 **两条必须知道的测试陷阱**（本项目都犯过）：
 
@@ -291,9 +277,12 @@ deepseek-flash  $11.81  —  本机 880.1M     ← 标题说控制台，标签�
 **已知缺口**：`scrape` 的**串行与重试无自动化测试**（需给原生
 `fetch` 打桩，而本模块刻意不用 `ctx.request`，不能复用 `test-adapters` 的桩）。
 已在 `opencode-details.ts` 的函数注释里写明。
-**2026-10-11 起部分收窄**：把「窗口 → 请求口径」抽成纯函数 `modelsRequestOf` /
-`seriesRequestOf`（N 段），因此本任务这类「给周/月塞回 `since`」的回归**有牙**了；
-仍无覆盖的是 `fetchJson` 的串行/重试与 `scrape` 的 key 落点编排。
+**2026-10-11 起部分收窄**：把「窗口 → 请求口径」抽成纯函数 `seriesRequestOf`（N 段），
+因此「给周/月塞回 `since`」的回归**有牙**了；仍无覆盖的是 `fetchJson` 的串行/重试与
+`scrape` 的 key 落点编排。
+**2026-11-29 新增盲区守卫**：纯函数测得到算法，测不到「用哪个边界调用」——
+`test-structure` M15/M16 切片断言 `opencode.ts` 把 `w.startAt`（非 `resetAt`）传给
+`modelRowsInPeriod`；M17/M18 断言新测试已接入 test 链（防孤儿测试）。
 
 ## 7. Wrong vs Correct
 
@@ -352,9 +341,9 @@ for (const kind of kinds) {
 }
 
 // CORRECT —— since 只给 rolling；周/月用 range 全量，序列再客户端裁到窗口
-modelsRequestOf(kind, starts)   // rolling → { range:'24h', since }; 周/月 → { range:'7d'|'30d' }
 seriesRequestOf(kind, starts)   // rolling → { range:'24h', bucket:'hour', since }; 周/月 → { …, bucket:'day' }
 seriesByWindowOf(details, windows)  // 裁到 [startAt, resetAt)（保留相交桶）
+// 每模型明细不再有「WRONG 的 range 表」—— 整条 models 链路已删除，见 §3.3 / §9
 ```
 
 ## 8. 已知未接线 / 未覆盖
@@ -368,3 +357,60 @@ seriesByWindowOf(details, windows)  // 裁到 [startAt, resetAt)（保留相交�
 - `SsrUsageWindow` / `SsrRawWindow` 的 `Ssr` 前缀已名不副实（不再有 SSR），
   留待下一轮清理
 - `fetchJson` 的**串行 + 重试**仍无自动化测试（见 §6 已知缺口）
+
+## 9. Scenario：订阅周期口径（2026-11-29 起权威）
+
+### 9.1 Scope / Trigger
+- 触发：任何把 opencode「本月」窗口用于展示或核对的改动（详情表 / 趋势 / 托盘）。
+- 跨层链路：主进程 `go/status` 的 `access.startsAt / endsAt` → `ProviderWindow.startAt / resetAt`
+  → 本机 db 聚合 + 渲染层趋势。**必须同一边界**，否则「核对」是假的。
+
+### 9.2 Signatures
+```ts
+modelRowsInPeriod(local, Date.parse(w.startAt), nowMs, topN)  // 每模型明细唯一来源
+localSeriesNodes(points, name, now, { startAt: w.startAt, resetAt: w.resetAt })
+periodUsedOf(points, bound, now)
+bucketKeyOf(t, granularity)                 // 本地日历日 / 小时
+alignSeries(srvNodes, localNodes)           // → { timeline, srv, loc }
+```
+
+### 9.3 Contracts
+- 本月窗口 = `access.startsAt → access.endsAt`（官方权威），**不是 `now - 30d`**。
+- 每模型明细区间 `[w.startAt, now)` 左闭右开；空 → `[]`；行 `source='local'`。
+- 本机序列与总额用同一个 `bound`；无采样 → `null`，不补 0。
+- 双口径对齐键 = 节点**显示标签的本地日历日**（`bucketKeyOf`）；不按下标、不按 UTC 时间戳连接。
+- 服务端 `cost-by-day` 是原始成本，meter 是计费后金额；两者本就不同（实测 $39.49 vs $24.06），
+  并列标注「口径不同，仅供核对」，不合并、不挑一个当真值。
+
+### 9.4 Validation & Error Matrix
+
+| 条件 | 行为 |
+|---|---|
+| 无官方边界（本机兜底供应商） | 保持 30d 跨度，note 标「本机 30 天估算（无订阅周期信息）」 |
+| `w.startAt` 缺失 / 非法 | `modelRowsInPeriod` → `[]`，不伪造周期 |
+| 只有服务端序列 | 画服务端单柱，本机侧空（不画 0） |
+| 只有本机采样 | 画本机单柱，服务端总额显示 `—` |
+| 服务端桶与本机桶数不同 | `alignSeries` 取键并集，单侧为空不补 0 |
+
+### 9.5 Good / Base / Bad
+- **Good**：订阅周期 11-21 → 12-21 已过 8 天；meter $24.06，每模型明细按同周期从本机聚合，趋势两个总额并列。
+- **Base**：无采样 → 明细不出行、趋势返回 `null`。
+- **Bad**：`range=30d` 的 $100.35 标成「本月」；服务端与本机按 `i` 配对 → 同一行代表不同日期。
+
+### 9.6 Tests Required
+`test-local-period` 13 · `test-series-view` 64（G2 周期裁切 / G3 同日对齐）· `test:ssr` 106 ·
+`test-structure` 484（M15/M16 接线边界、M17/M18 测试接线）· `npm test` EXIT=0 ·
+`npm run details:test` 真实 series。
+
+### 9.7 Wrong vs Correct
+```ts
+// WRONG —— 30 天冒充订阅周期；按下标配对不同时区的桶
+const modelsByWindow = modelsByWindowOf(consoleDetails, WINDOW_NAMES) // 已删除
+const moStart = now - 30 * 86400_000
+const srv = nodes[i], loc = localNodes[i]
+
+// CORRECT
+const start = Date.parse(w.startAt)                 // 官方订阅周期起点
+const rows = modelRowsInPeriod(local, start, nowMs) // 本机按周期聚合，标「本机」
+const { timeline, srv, loc } = alignSeries(nodes, localNodes) // 按本地日历日对齐
+```

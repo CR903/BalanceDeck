@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "发布前质量门纪律：typecheck 与 npm test 必须都跑，不能用 build 代替"}
+{"file": "docs/knowledge/main/troubleshooting/opencode-usage-cycle-scope.md", "reason": "本次发布包含的订阅周期修复背景，Release 说明需如实描述口径变更"}

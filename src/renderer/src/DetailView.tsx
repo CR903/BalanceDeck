@@ -125,6 +125,7 @@ function tokenProvenanceLabel(rows: ProviderModelRow[]): string {
 function WindowModels({ rows }: { rows: ProviderModelRow[] }): React.JSX.Element {
   return (
     <div className="wmodels">
+      <div className="wmodels-scope">本机按当前窗口周期统计（本月 = 订阅周期），仅为当前设备份额</div>
       <div className="wmodels-head">
         <span>模型</span>
         {/* 「用量」只有已用量 —— 接口**没有每模型配额**，标题不得暗示「配额」（R3）。 */}
@@ -370,7 +371,11 @@ export function DetailView({
             {hasModels && (
               <section className="section">
                 <div className="section-title">
-                  {s.models![0]?.source === 'console' ? '模型明细 · 控制台每月' : '模型明细 · 本机 30 天'}
+                  {s.models![0]?.source === 'console'
+                    ? '模型明细 · 控制台每月'
+                    : s.dataQuality === 'local'
+                      ? '模型明细 · 本机统计（无订阅周期信息）'
+                      : '模型明细 · 本机当前订阅周期'}
                 </div>
                 <div className="model-list">
                   {s.models!.map((m) => (

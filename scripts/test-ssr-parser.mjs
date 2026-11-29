@@ -18,8 +18,7 @@
 import { loadTs } from './lib/load-ts.mjs'
 
 const { parseGoStatus, WINDOW_NAMES, windowStartIso } = await loadTs('src/main/adapters/opencode-cookie.ts')
-const { parseModelsResponse, parseCostByDay, modelsByWindowOf, seriesByWindowOf, modelsRequestOf, seriesRequestOf } =
-  await loadTs('src/main/opencode-details.ts')
+const { parseCostByDay, seriesByWindowOf, seriesRequestOf } = await loadTs('src/main/opencode-details.ts')
 const api = await loadTs('src/main/adapters/opencode-console-api.ts')
 
 let pass = 0
@@ -241,15 +240,15 @@ console.log('\nG2. 窗口对齐表 —— 口径撒谎的最后一道闸')
 {
   // 2026-09-26 评审实测：把这张表改成 { weekly: '30d' }（把 30 天数据标成「本周」），
   // 当时 49 项与 146 项测试**全绿**。这张表是本文件里最强的诚实性声明，必须有护栏。
-  eq(api.MODELS_RANGES, { weekly: '7d', monthly: '30d' }, 'G2a weekly 必须用 7d（自然周口径）')
-  eq(api.MODELS_RANGES.monthly, '30d', 'G2b monthly 必须用 30d')
-  ok(!('rolling' in api.MODELS_RANGES), 'G2c rolling 不在 range 表里 —— 它靠 since 对齐，不用自然 range')
-  eq(Object.keys(api.MODELS_RANGES).sort(), ['monthly', 'weekly'], 'G2d 只有这两个自然对齐档')
+  eq(api.SERIES_RANGES, { weekly: '7d', monthly: '30d' }, 'G2a weekly 时序必须用 7d（自然周口径）')
+  eq(api.SERIES_RANGES.monthly, '30d', 'G2b monthly 时序必须用 30d 日聚合再裁到订阅周期')
+  ok(!('rolling' in api.SERIES_RANGES), 'G2c rolling 不在 range 表里 —— 它靠 since 对齐，不用自然 range')
+  eq(Object.keys(api.SERIES_RANGES).sort(), ['monthly', 'weekly'], 'G2d 只有这两个自然对齐档')
   // 2026-10-11：`since` 只在**窗口落在服务端约 48h 保留期内**时有效（rolling 用
   // `range=24h + since=<5h 起点>` 精确裁到 5h）；周/月一律**不传 since**，用 range 取
   // 完整日聚合再客户端裁剪（超保留期的 since 会被钳制到最近约 2 天，见
   // `10-11-opencode-detail-window-series-fix/research/since-retention.md`）。
-  eq(api.MODELS_RANGE_ROLLING, '24h', 'G2e rolling 用端点最小 range 24h + since=<5h 起点>（推翻旧「故意不映射」）')
+  eq(api.SERIES_RANGE_ROLLING, '24h', 'G2e rolling 时序用端点最小 range 24h + since=<5h 起点>（推翻旧「故意不映射」）')
 }
 
 console.log('\nG2b. 时序端点与桶粒度')
@@ -270,84 +269,6 @@ console.log('\nG3. 端点常量与请求头')
   eq(h['x-org-id'], 'wrk_1', 'G3f 有 id 时带 x-org-id（缺它实测 400 org_required）')
   eq(h.Cookie, 'auth=x; __Host-console_session=y', 'G3g cookie 原样带上，不做筛选')
   ok(!('x-org-id' in api.buildConsoleHeaders('auth=x', null)), 'G3h 没 id 时**不**带 x-org-id（列 orgs 的接口带了会被拒）')
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// fixture：GET /console/api/usage/models?range=30d 的真实响应（截取前 3 条，脱敏）
-// ═══════════════════════════════════════════════════════════════════════════════
-const MODELS = {
-  items: [
-    {
-      model: 'deepseek-flash',
-      provider: 'opencode-go',
-      totalRequests: '4357',
-      totalInputTokens: '18089708',
-      totalOutputTokens: '3193794',
-      totalCacheReadTokens: '858154621',
-      totalCacheWrite5mTokens: '0',
-      totalCacheWrite1hTokens: '0',
-      totalCostMicroCents: '1180850167'
-    },
-    {
-      model: 'deepseek-v4.1-flash',
-      provider: 'opencode-go',
-      totalRequests: '2558',
-      totalInputTokens: '6246874',
-      totalOutputTokens: '2261870',
-      totalCacheReadTokens: '846124032',
-      totalCacheWrite5mTokens: '0',
-      totalCacheWrite1hTokens: '0',
-      totalCostMicroCents: '499182428'
-    },
-    {
-      model: 'deepseek-v4-flash',
-      provider: 'opencode-go',
-      totalRequests: '1488',
-      totalInputTokens: '6296601',
-      totalOutputTokens: '1021473',
-      totalCacheReadTokens: '230644096',
-      totalCacheWrite5mTokens: '0',
-      totalCacheWrite1hTokens: '0',
-      totalCostMicroCents: '286700992'
-    }
-  ],
-  pageInfo: { page: 1, pageSize: 10 }
-}
-
-console.log('\nH. parseModelsResponse —— 每模型明细')
-{
-  const rows = parseModelsResponse(MODELS)
-  eq(rows.length, 3, 'H1 三条全收')
-  eq(rows[0].model, 'deepseek-flash', 'H2 模型名')
-  eq(rows[0].provider, 'opencode-go', 'H3 provider')
-  // 1180850167 / 1e8 = 11.80850167
-  eq(rows[0].usageUsd, 11.80850167, 'H4 金额 microcents → USD')
-  eq(rows[0].requests, 4357, 'H5 请求数')
-  // tokens = input + output + cacheRead + cacheWrite5m + cacheWrite1h
-  eq(rows[0].tokens, 18089708 + 3193794 + 858154621, 'H6 tokens 五个来源求和（含 cache read）')
-  eq(rows[1].tokens, 6246874 + 2261870 + 846124032, 'H7 第二条同样口径')
-}
-
-console.log('\nI. 明细的诚实性：没有的字段就不给')
-{
-  const rows = parseModelsResponse(MODELS)
-  // 旧 DOM 版能从表头读到「每月配额」与百分比，新接口没有。
-  // 填 0 会让界面显示「$0 / 0%」= 撒谎，所以这两个键必须不存在。
-  ok(!('quotaUsd' in rows[0]), 'I1 不产出 quotaUsd（接口没有该数据）')
-  ok(!('percent' in rows[0]), 'I2 不产出 percent（接口没有该数据）')
-  ok(rows[0].usageUsd > 0, 'I3 有的是真的已用量')
-}
-
-console.log('\nJ. 异常输入')
-{
-  eq(parseModelsResponse(null), [], 'J1 null')
-  eq(parseModelsResponse({}), [], 'J2 没有 items')
-  eq(parseModelsResponse({ items: 'not-an-array' }), [], 'J3 items 不是数组')
-  eq(parseModelsResponse({ items: [null, {}, { model: '  ' }] }), [], 'J4 空 model 被丢弃')
-  const partial = parseModelsResponse({ items: [{ model: 'x' }] })
-  eq(partial, [{ model: 'x', provider: '', usageUsd: 0, tokens: 0, requests: 0 }], 'J5 缺字段补 0 而不是 undefined（数字字段）')
-  const numeric = parseModelsResponse({ items: [{ model: 'y', totalCostMicroCents: 25000000, totalRequests: 3 }] })
-  eq(numeric[0].usageUsd, 0.25, 'J6 数字形态（非字符串）也认 —— 测试里可能用数字')
 }
 
 console.log('\nK. parseCostByDay —— 官方用量时序（趋势数据源）')
@@ -396,10 +317,9 @@ console.log('\nK. parseCostByDay —— 官方用量时序（趋势数据源）'
   eq([zero.length, zero[0].cost], [1, 0], 'K14c totalCostMicroCents="0" → 保留（真的 0，与缺失区分）')
 }
 
-console.log('\nL. modelsByWindowOf / seriesByWindowOf —— 明细/时序 → 快照的窗口映射')
+console.log('\nL. seriesByWindowOf —— 时序 → 快照的窗口映射（key 契约）')
 {
   const NAMES = { rolling: '5 小时', weekly: '本周', monthly: '本月' }
-  const modelRow = (model) => ({ model, provider: 'opencode-go', usageUsd: 1, tokens: 10, requests: 2 })
   const bucket = (t, cost, b = 'hour') => ({ t, bucket: b, cost, tokens: 1, requests: 1 })
   const HOUR = 3600_000
   const DAY = 86400_000
@@ -410,12 +330,6 @@ console.log('\nL. modelsByWindowOf / seriesByWindowOf —— 明细/时序 → �
     bound('monthly', '2026-10-01T00:00:00Z', '2026-10-31T00:00:00Z', 30 * DAY)
   ]
 
-  // ① 三窗口 key 都产出（含 5 小时 —— 旧的「rolling 无明细」限制已推翻）。models 不裁剪。
-  const models = modelsByWindowOf(
-    { models: { rolling: [modelRow('a')], weekly: [modelRow('b')], monthly: [modelRow('c')] } },
-    NAMES
-  )
-  eq(Object.keys(models).sort(), ['5 小时', '本月', '本周'].sort(), 'L1 models 三窗口 key 都产出（含 5 小时）')
   const series = seriesByWindowOf(
     {
       series: {
@@ -426,26 +340,20 @@ console.log('\nL. modelsByWindowOf / seriesByWindowOf —— 明细/时序 → �
     },
     ALL_BOUNDS
   )
-  eq(Object.keys(series).sort(), ['5 小时', '本月', '本周'].sort(), 'L2 series 三窗口 key 都产出')
+  eq(Object.keys(series).sort(), ['5 小时', '本月', '本周'].sort(), 'L1 series 三窗口 key 都产出')
 
-  // ② 空数组必须**保留 key**（官方确认该窗口无用量 ≠ 抓取失败）
-  const empty = modelsByWindowOf({ models: { rolling: [], weekly: [modelRow('b')] } }, NAMES)
-  ok('5 小时' in empty, 'L3a models 空数组保留 key（不是压成缺失）')
-  eq(empty['5 小时'], [], 'L3b models 空数组照原样带出')
-  ok(!('本月' in empty), 'L3c 未抓到的窗口不产出 key（缺失 = 失败）')
+  // 空数组必须**保留 key**（官方确认该窗口无用量 ≠ 抓取失败）
   const emptySeries = seriesByWindowOf({ series: { monthly: [] } }, [bound('monthly', undefined, undefined, 30 * DAY)])
-  ok('本月' in emptySeries && emptySeries['本月'].length === 0, 'L3d series 空数组保留 key')
+  ok('本月' in emptySeries && emptySeries['本月'].length === 0, 'L2 series 空数组保留 key')
 
-  // ③ 缺失（失败）时该窗口 key **不存在** —— 渲染层据此退回本机并标注「本机估算」
+  // 缺失（失败）时该窗口 key **不存在** —— 渲染层据此退回本机并标注「本机估算」
   const partial = seriesByWindowOf({ series: { weekly: [bucket('2026-10-06T00:00:00Z', 2, 'day')] } }, ALL_BOUNDS)
-  eq(Object.keys(partial), ['本周'], 'L4a 只有抓到的窗口产出 key')
-  ok(!('5 小时' in partial) && !('本月' in partial), 'L4b 抓取失败的窗口 key 不存在')
+  eq(Object.keys(partial), ['本周'], 'L3a 只有抓到的窗口产出 key')
+  ok(!('5 小时' in partial) && !('本月' in partial), 'L3b 抓取失败的窗口 key 不存在')
 
-  // ④ 鲁棒：details 为 null / 缺字段
-  eq(modelsByWindowOf(null, NAMES), {}, 'L5a null details → {}')
-  eq(seriesByWindowOf(undefined, ALL_BOUNDS), {}, 'L5b undefined details → {}')
-  eq(modelsByWindowOf({}, NAMES), {}, 'L5c 无 models 字段 → {}')
-  eq(Object.keys(modelsByWindowOf({ models: { weekly: [] } }, NAMES)), ['本周'], 'L5d 空数组窗口也算「产出了 key」')
+  // 鲁棒：details 为 null / 缺字段
+  eq(seriesByWindowOf(undefined, ALL_BOUNDS), {}, 'L4a undefined details → {}')
+  eq(seriesByWindowOf({}, ALL_BOUNDS), {}, 'L4b 无 series 字段 → {}')
 }
 
 console.log('\nM. seriesByWindowOf 窗口裁剪 —— 周/月 range 全量 + 客户端裁到窗口')
@@ -514,28 +422,23 @@ console.log('\nM. seriesByWindowOf 窗口裁剪 —— 周/月 range 全量 + �
     'M9 坏时间戳的桶被丢弃（不污染窗口）')
 }
 
-console.log('\nN. modelsRequestOf / seriesRequestOf —— 窗口 → 请求口径（since 只给 rolling）')
+console.log('\nN. seriesRequestOf —— 窗口 → 时序请求口径（since 只给 rolling）')
 {
   const STARTS = { rolling: '2026-10-11T12:00:59Z', weekly: '2026-10-05T00:00:00Z', monthly: '2026-09-21T01:25:47Z' }
 
-  // rolling：24h + since（窗口在服务端 ~48h 保留期内，准确）
-  eq(modelsRequestOf('rolling', STARTS), { range: '24h', since: STARTS.rolling }, 'N1a rolling models = 24h + since')
+  // rolling：24h + hour + since（窗口在服务端 ~48h 保留期内，准确）
   eq(seriesRequestOf('rolling', STARTS), { range: '24h', bucket: 'hour', since: STARTS.rolling },
-    'N1b rolling series = 24h + hour + since')
+    'N1 rolling series = 24h + hour + since')
 
   // 周/月：range 全量、**不带 since**（带旧起点会被服务端钳制到最近 2 天）
-  eq(modelsRequestOf('weekly', STARTS), { range: '7d' }, 'N2a weekly models = 7d（无 since）')
-  eq(seriesRequestOf('weekly', STARTS), { range: '7d', bucket: 'day' }, 'N2b weekly series = 7d + day（无 since）')
-  eq(modelsRequestOf('monthly', STARTS), { range: '30d' }, 'N3a monthly models = 30d（无 since）')
-  eq(seriesRequestOf('monthly', STARTS), { range: '30d', bucket: 'day' }, 'N3b monthly series = 30d + day（无 since）')
+  eq(seriesRequestOf('weekly', STARTS), { range: '7d', bucket: 'day' }, 'N2 weekly series = 7d + day（无 since）')
+  eq(seriesRequestOf('monthly', STARTS), { range: '30d', bucket: 'day' }, 'N3 monthly series = 30d + day（无 since）')
 
   // 缺起点也不影响周/月口径（它们不依赖起点）
-  eq(modelsRequestOf('weekly', {}), { range: '7d' }, 'N4a 缺起点时 weekly 仍抓 7d（无 since）')
-  eq(seriesRequestOf('monthly', {}), { range: '30d', bucket: 'day' }, 'N4b 缺起点时 monthly 仍抓 30d')
+  eq(seriesRequestOf('monthly', {}), { range: '30d', bucket: 'day' }, 'N4 缺起点时 monthly 仍抓 30d')
 
   // rolling 缺官方起点 → null（宁可不给，也不拿 24h 冒充 5 小时）
-  eq(modelsRequestOf('rolling', {}), null, 'N5a rolling 缺起点 → null（不拿 24h 冒充 5h）')
-  eq(seriesRequestOf('rolling', {}), null, 'N5b rolling 缺起点 → null')
+  eq(seriesRequestOf('rolling', {}), null, 'N5 rolling 缺起点 → null')
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`)

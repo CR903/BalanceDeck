@@ -36,6 +36,7 @@
 | [alert-path](frontend/architecture/alert-path.md) | frontend / architecture | 提醒链路：alertOrchestrate 收口、双闸门锁存、通知只在 main 发 |
 | [shared-pure-model](common/architecture/shared-pure-model.md) | common / architecture | shared 纯函数单一真相源 + 静态测试门 + load-ts 纪律 |
 | [uitest-command-map](agents/guides/uitest-command-map.md) | agents / guides | test:* 脚本映射与 smoke/uitest/shots 三模式入口 |
+| [opencode-usage-cycle-scope](main/troubleshooting/opencode-usage-cycle-scope.md) | main / troubleshooting | opencode 30 天冒充本月：since 钳制 48h，改本机按周期聚合 |
 
 ## 沉淀规则
 
@@ -43,3 +44,9 @@
    判断标准：**换一个任务里会再次遇到吗？** 会就沉淀，不会就留在 daily。
 2. 每条知识必须能写成「遇到 X → 做 Y，否则 Z」。写不出这个形状的是感想，不是知识。
 3. 沉淀要带**取证**（命令 / 数字 / 文件行号）。没取证的结论下一轮就会被反驳。
+
+## troubleshooting
+
+| 文档 | 说明 | 来源 |
+|------|------|------|
+

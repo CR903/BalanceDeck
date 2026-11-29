@@ -10,7 +10,10 @@ import {
   maxCostOf,
   nodeLabel,
   officialSeriesNodes,
-  type SeriesNode
+  periodUsedOf,
+  alignSeries,
+  type SeriesNode,
+  type SeriesWindowBound
 } from './seriesView'
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -21,10 +24,10 @@ import {
 //   · 现在：**跟随左侧用量窗口的序列** —— 5 小时窗口画逐小时柱，本周/本月画逐日柱。
 //     右侧的「7 天 / 30 天」切换删除（它就是旧口径的残留，与新窗口联动冲突）。
 //
-// 数据源优先级（口径诚实）：
-//   ① 官方 `usage/cost-by-day`（快照 `seriesByWindow[窗口名]`）—— 标题标「官方」；
-//   ② 官方拿不到该窗口序列（key 缺失）→ 退回本机 `usagePredict` 历史，标「本机估算」。
-//      官方给了空数组是「该窗口无用量」，**不**退回（那会把「确认没用」误标成本机估算）。
+// 2026-11-29 起**双口径并列**（不再二选一）：服务端 `usage/cost-by-day` 与本机
+// 采样各画一根柱、各给一个周期内总额，便于核对。两者都按窗口边界裁切
+// （本月 = 订阅周期），服务端缺失时只画本机，但图例仍说明来源；两边都没有就返回 null。
+// 口径差异如实标注：服务端是控制台全部客户端用量，本机只是当前设备份额。
 //
 // 旧热力图的纯函数模块（`usageHeatmap.ts` + `placeDays`）随接线一起退役删除，不留死代码。
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -35,53 +38,75 @@ const PAD = 6
 const PLOT_H = 92
 const AXIS_H = 15
 
-/** 图表：窗口驱动的柱状序列。日桶 = 细柱，小时桶 = 宽列。 */
+/**
+ * 图表：窗口驱动的柱状序列。日桶 = 细柱，小时桶 = 宽列。
+ *
+ * 2026-11-29 起双口径并列：每个槽位服务端一根柱（主色）、本机一根柱（次色）。
+ * 只有其中一边有数据时退化为单柱，但图例仍说明来源。
+ */
 export function SeriesChart({
   nodes,
+  localNodes,
   windowName
 }: {
   nodes: SeriesNode[]
+  localNodes?: SeriesNode[]
   windowName: string
 }): React.JSX.Element | null {
-  if (nodes.length === 0) return null
+  const dual = !!localNodes && localNodes.length > 0
+  // 按本地日历日/小时对齐，不按下标（服务端 UTC 桶与本机本地桶的 i 常常不是同一天）
+  const aligned = alignSeries(nodes, localNodes ?? [])
+  const timeline = aligned.timeline
+  if (timeline.length === 0) return null
   const gran = granularityOf(windowName)
-  const max = maxCostOf(nodes)
-  const N = nodes.length
+  const max = Math.max(maxCostOf(nodes), dual ? maxCostOf(localNodes!) : 0)
+  const N = timeline.length
   const innerW = VB_W - PAD * 2
   const slot = innerW / N
-  const barW = Math.max(2, Math.min(gran === 'hour' ? 30 : 12, slot * 0.62))
+  const singleW = Math.max(2, Math.min(gran === 'hour' ? 30 : 12, slot * 0.62))
+  const barW = dual ? Math.max(2, Math.min(9, slot * 0.3)) : singleW
+  const groupW = dual ? barW * 2 + 2 : barW
   const baseline = PLOT_H
   // 轴标签密度：小时桶全标（≤24，5 小时窗口通常 ≤6），日桶最多 6 个
   const step = gran === 'hour' ? Math.max(1, Math.ceil(N / 8)) : Math.max(1, Math.ceil(N / 6))
+  const heightOf = (cost: number | null | undefined): number =>
+    cost != null && Number.isFinite(cost) && max > 0 ? Math.max(1.5, (cost / max) * (PLOT_H - 6)) : 0
 
   return (
-    <div className="trend" data-window={windowName} data-bucket={gran}>
+    <div className="trend" data-window={windowName} data-bucket={gran} data-dual={dual ? '1' : '0'}>
       <svg
         className="trend-chart"
         viewBox={`0 0 ${VB_W} ${PLOT_H + AXIS_H}`}
         width="100%"
         role="img"
-        aria-label={`${windowName} 用量趋势，共 ${N} 个${gran === 'hour' ? '小时' : '日'}节点，柱高表示该节点花费`}
+        aria-label={`${windowName} 用量趋势，共 ${N} 个${gran === 'hour' ? '小时' : '日'}节点，服务端与本机各一根柱`}
       >
         <line className="trend-axis" x1={PAD} y1={baseline} x2={VB_W - PAD} y2={baseline} />
-        {nodes.map((n, i) => {
-          const x = PAD + i * slot + (slot - barW) / 2
-          const h = n.cost != null && max > 0 ? Math.max(1.5, (n.cost / max) * (PLOT_H - 6)) : 0
-          const y = baseline - h
+        {timeline.map((n, i) => {
+          const x = PAD + i * slot + (slot - groupW) / 2
+          const srv = aligned.srv[i]
+          const loc = aligned.loc[i]
           const showLabel = i % step === 0 || i === N - 1
+          const hs = heightOf(srv?.cost)
+          const hl = heightOf(loc?.cost)
           return (
             <g key={n.t}>
-              {/* 已知花费才画柱；未知（本机首桶无基准）留空 —— 缺口可见，不补 0 */}
-              {h > 0 && (
+              {/* 未知花费留空 —— 缺口可见，不补 0 */}
+              {hs > 0 && srv && (
+                <rect className="trend-bar srv" x={x} y={baseline - hs} width={barW} height={hs} rx={Math.min(2.5, barW / 2)}>
+                  <title>服务端 · {nodeTitle(srv)}</title>
+                </rect>
+              )}
+              {dual && hl > 0 && loc && (
                 <rect
-                  className={`trend-bar${n.cost === max && max > 0 ? ' peak' : ''}`}
-                  x={x}
-                  y={y}
+                  className="trend-bar local"
+                  x={x + barW + 2}
+                  y={baseline - hl}
                   width={barW}
-                  height={h}
+                  height={hl}
                   rx={Math.min(2.5, barW / 2)}
                 >
-                  <title>{nodeTitle(n)}</title>
+                  <title>本机 · {nodeTitle(loc)}</title>
                 </rect>
               )}
               {showLabel && (
@@ -94,14 +119,11 @@ export function SeriesChart({
         })}
       </svg>
       <div className="trend-legend">
-        <span>
-          柱高 ∝ 该{gran === 'hour' ? '小时' : '日'}花费 · 悬停看 tokens / 请求数
-        </span>
-        {gran === 'hour' && nodes.length > 0 && (
-          <span>{nodeLabel(nodes[0].t, 'hour')} → {nodeLabel(nodes[nodes.length - 1].t, 'hour')}</span>
-        )}
+        <span className="trend-key srv">服务端</span>
+        {dual && <span className="trend-key local">本机</span>}
+        <span>柱高 ∝ 该{gran === 'hour' ? '小时' : '日'}花费 · 悬停看数值</span>
       </div>
-      <SeriesRecords nodes={nodes} />
+      <SeriesRecords nodes={nodes} localNodes={localNodes} />
     </div>
   )
 }
@@ -115,33 +137,50 @@ function nodeTitle(n: SeriesNode): string {
 }
 
 /**
- * 记录表：节点 / 用量 / tokens / 请求数。**新近优先**（与旧明细一致，查账先看今天）。
+ * 记录表：节点 / 服务端用量 / 本机用量 / tokens / 请求数。**新近优先**（查账先看今天）。
  * 未知值显示「—」，不写 0（0 是一个断言）。
  */
-export function SeriesRecords({ nodes }: { nodes: SeriesNode[] }): React.JSX.Element | null {
-  if (nodes.length === 0) return null
-  const rows = nodes.slice().reverse()
+export function SeriesRecords({
+  nodes,
+  localNodes
+}: {
+  nodes: SeriesNode[]
+  localNodes?: SeriesNode[]
+}): React.JSX.Element | null {
+  const dual = !!localNodes && localNodes.length > 0
+  const aligned = alignSeries(nodes, localNodes ?? [])
+  const timeline = aligned.timeline
+  if (timeline.length === 0) return null
+  const rows = timeline
+    .map((n, i) => ({ srv: aligned.srv[i], loc: aligned.loc[i], label: n.label }))
+    .reverse()
   return (
     <div className="trend-records" role="table" aria-label="分窗口用量明细">
       <div className="trend-records-head" role="row">
         <span role="columnheader">时间节点</span>
-        <span role="columnheader">用量</span>
+        <span role="columnheader">服务端用量</span>
+        {dual && <span role="columnheader">本机用量</span>}
         <span role="columnheader">tokens</span>
         <span role="columnheader">请求数</span>
       </div>
-      {rows.map((n) => (
-        <div key={n.t} className="trend-records-row" role="row">
+      {rows.map((r, i) => (
+        <div key={`${r.label}-${i}`} className="trend-records-row" role="row">
           <span className="trend-records-date" role="cell">
-            {n.label}
+            {r.label}
           </span>
           <span className="trend-records-used" role="cell">
-            {n.cost != null ? fmtAmount(n.cost, 'usd') : '—'}
+            {r.srv?.cost != null ? fmtAmount(r.srv.cost, 'usd') : '—'}
           </span>
+          {dual && (
+            <span className="trend-records-local" role="cell">
+              {r.loc?.cost != null ? fmtAmount(r.loc.cost, 'usd') : '—'}
+            </span>
+          )}
           <span className="trend-records-tokens" role="cell">
-            {n.tokens > 0 ? fmtAmount(n.tokens, 'token') : '—'}
+            {r.srv && r.srv.tokens > 0 ? fmtAmount(r.srv.tokens, 'token') : '—'}
           </span>
           <span className="trend-records-req" role="cell">
-            {n.requests > 0 ? String(n.requests) : '—'}
+            {r.srv && r.srv.requests > 0 ? String(r.srv.requests) : '—'}
           </span>
         </div>
       ))}
@@ -177,22 +216,10 @@ export function TrendPanel({
 }): React.JSX.Element | null {
   const [picked, setPicked] = useState<string | null>(null)
 
-  const nodesFor = (name: string): SeriesNode[] => {
-    const official = seriesByWindow?.[name]
-    if (official != null) return officialSeriesNodes(official)
-    return localSeriesNodes(pointsByWindow[name] ?? [], name, now)
-  }
-
   // 可切换的窗口：有官方序列 key（空数组也算 —— 那是官方确认无用量）或有本机历史。
-  // 本机那半边用 windowsWithHistory（纯函数，与旧版同一判据：空数组不算「有历史」）。
   const withLocal = new Set(windowsWithHistory(pointsByWindow))
-  const available = windows
-    .map((w) => w.name)
-    .filter((n) => seriesByWindow?.[n] != null || withLocal.has(n))
-  // 判据是「能画出至少一根已知花费的柱」：本机兜底只有 1 个采样点时，所有桶的 cost 都是
-  // null —— 此时画一个没有柱的空坐标系，比什么都不显示更像坏了。整个区块这时返回 null。
-  const hasKnownCost = (nodes: SeriesNode[]): boolean => nodes.some((n) => n.cost != null)
-  if (!available.some((n) => hasKnownCost(nodesFor(n)))) return null
+  const available = windows.map((w) => w.name).filter((n) => seriesByWindow?.[n] != null || withLocal.has(n))
+  if (available.length === 0) return null
 
   const active =
     picked && available.includes(picked)
@@ -201,18 +228,35 @@ export function TrendPanel({
         ? primaryWindowName
         : available[0]
 
+  // 两个口径都按同一个窗口边界裁切（本月 = 订阅周期），否则「核对」无从谈起。
+  const activeWindow = windows.find((w) => w.name === active)
+  const bound: SeriesWindowBound | undefined = activeWindow
+    ? { startAt: activeWindow.startAt, resetAt: activeWindow.resetAt }
+    : undefined
   const official = seriesByWindow?.[active]
-  const source = official != null ? 'official' : 'local'
-  const nodes = nodesFor(active)
+  const officialNodes = official != null ? officialSeriesNodes(official) : []
+  const points = pointsByWindow[active] ?? []
+  const localNodes = localSeriesNodes(points, active, now, bound)
+
+  // 至少一边能画出已知花费的柱才显示；否则「什么都不显示」比空坐标系诚实。
+  const hasKnownCost = (nodes: SeriesNode[]): boolean => nodes.some((n) => n.cost != null)
+  if (!hasKnownCost(officialNodes) && !hasKnownCost(localNodes)) return null
+
+  const serverTotal = officialNodes.reduce((s, n) => s + (n.cost ?? 0), 0)
+  const localTotal = periodUsedOf(points, bound, now)
 
   return (
     <section className="section">
-      <div className="section-title">
-        用量趋势
-        <em className={`tag ${source === 'official' ? 'env' : 'local'}`}>
-          {source === 'official' ? '官方' : '本机估算'}
-        </em>
+      <div className="section-title">用量趋势</div>
+      <div className="trend-totals">
+        <span className="trend-total srv">
+          服务端·原始成本 <b>{official != null ? fmtAmount(serverTotal, 'usd') : '—'}</b>
+        </span>
+        <span className="trend-total local">
+          本机 <b>{localTotal != null ? fmtAmount(localTotal, 'usd') : '—'}</b>
+        </span>
       </div>
+      <p className="trend-note">服务端为控制台全部客户端的原始成本（非计费后金额，与上方用量条的计费口径本就不同），本机仅为当前设备份额；口径不同，仅供核对。</p>
       {available.length > 1 && (
         <div className="trend-switch">
           <span className="trend-switch-group" role="group" aria-label="切换用量窗口">
@@ -230,16 +274,7 @@ export function TrendPanel({
           </span>
         </div>
       )}
-      {nodes.length > 0 ? (
-        <SeriesChart nodes={nodes} windowName={active} />
-      ) : (
-        // 官方确认该窗口无用量（key 在但为空）—— 说一句实话，不画空图
-        <div className="trend">
-          <div className="trend-legend">
-            <span>{active} · 该窗口暂无用量</span>
-          </div>
-        </div>
-      )}
+      <SeriesChart nodes={officialNodes} localNodes={localNodes} windowName={active} />
     </section>
   )
 }

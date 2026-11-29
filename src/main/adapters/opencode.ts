@@ -6,6 +6,7 @@ import { errSnap, identityOf, localSnap, noDataSnap, officialSnap, readJson } fr
 import { fmtMoney } from './types'
 import { createLocalScanner } from './opencode-local'
 import type { LocalPoint, LocalStats } from './opencode-local'
+import { modelRowsInPeriod } from './local-period'
 import { defaultWorkerPath } from './local-scan-host'
 import type { ProviderSnapshot, ProviderWindow, ProviderModelRow } from '../../shared/types'
 import {
@@ -18,13 +19,8 @@ import {
 } from './opencode-cookie'
 import { BILLING_STATUS_PATH, CONSOLE_ORIGIN, buildConsoleHeaders } from './opencode-console-api'
 import type { UsageWindowKind, SsrUsageWindow, SsrRawWindow } from './opencode-cookie'
-import {
-  fetchConsoleDetails,
-  invalidateConsoleDetails,
-  modelsByWindowOf,
-  seriesByWindowOf
-} from '../opencode-details'
-import type { ConsoleModelRow, ConsoleDetails, ConsoleWindowStarts } from '../opencode-details'
+import { fetchConsoleDetails, invalidateConsoleDetails, seriesByWindowOf } from '../opencode-details'
+import type { ConsoleDetails, ConsoleWindowStarts } from '../opencode-details'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // OpenCode Go 同步策略 v3 —— 对齐官方控制台
@@ -40,11 +36,12 @@ import type { ConsoleModelRow, ConsoleDetails, ConsoleWindowStarts } from '../op
 //         解析已失效；新端点由「打开真实 Go 页观测它调了谁」定位（不是从 bundle 声明猜的
 //         —— `/console/api/usage/summary` 也在声明里，但那是**用量聚合**，没有窗口百分比）。
 //         好处：限额由服务端下发，已用量是精确值。
-//      → 每模型明细：GET /console/api/usage/models（5 小时带 since，周/月 range 全量；
-//         tokens 也来自服务端，多设备不再漏）；用量时序：GET /console/api/usage/cost-by-day
+//      → 用量时序：GET /console/api/usage/cost-by-day
 //         （5 小时 hour+since，周/月 day 全量 + 客户端裁到窗口）
 //      → 额外可用额度：GET /console/api/billing/status（balance/availableMicroCents）
-//   ③ 本机 opencode.db → cost + tokens 明细（仅本机，多设备不全）
+//   ③ 本机 opencode.db → cost + tokens 明细（仅本机份额），**按窗口周期聚合**：
+//      5小时/本周/本月各用官方窗口起点裁切，本月 = 订阅周期（不是滚动 30 天）。
+//      服务端 `usage/models` 已下线（since 被钳制到 ~48h，拿不到按订阅周期的每模型聚合）。
 //
 // 关键原则（重要）：
 //   - 百分比 + 重置时间永远以官方为准（API 或 cookie），不用本机推算
@@ -488,65 +485,12 @@ function modelRows(stats: LocalStats, topN = 6): ProviderModelRow[] {
   return rows.sort((a, b) => b.cost - a.cost).slice(0, topN)
 }
 
-/** 模型名归一化（用于把控制台显示名与本机 model id 对上） */
-function normModel(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]/g, '')
-}
-
 /** 调试追踪（BALANCEDECK_DEBUG=1 时写入 /tmp/balancedeck-scheduler.log） */
 function debugLog(msg: string): void {
   if (!process.env.BALANCEDECK_DEBUG) return
   void import('fs').then(({ appendFileSync }) =>
     appendFileSync('/tmp/balancedeck-scheduler.log', `${new Date().toISOString()} ${msg}\n`)
   )
-}
-
-/**
- * 合并控制台官方明细与本机 tokens。
- *
- * 2026-09-26 起**控制台直接给 tokens 了**（`usage/models` 响应里有
- * totalInput/Output/CacheRead + 两种 CacheWrite），所以本机 tokens 只在
- * 服务端缺该模型时兜底 —— 之前是"官方给 cost、本机给 token"的双源拼接。
- *
- * ⚠️ **quota / percent 故意不给**（填 undefined，而不是 0）：
- * 新接口只有每模型**已用量**，没有每模型配额与百分比（旧 DOM 版能从表头读到）。
- * 填 0 会让界面显示「$0 / 0%」，那是撒谎。渲染层本来就支持缺省
- * （`DetailView.tsx` 对 undefined 显示「—」）。
- */
-function mergeConsoleModels(
-  consoleRows: ConsoleModelRow[],
-  stats: LocalStats | null,
-  topN = 12
-): ProviderModelRow[] {
-  const localByNorm = new Map<string, { tokens: number; cost: number }>()
-  if (stats) {
-    for (const [model, v] of stats.byModel) {
-      const k = normModel(model)
-      const cur = localByNorm.get(k) ?? { tokens: 0, cost: 0 }
-      cur.tokens += v.tokens
-      cur.cost += v.cost
-      localByNorm.set(k, cur)
-    }
-  }
-  // 本机条目只被消费一次：控制台可能有两个同名不同 id 的模型（如两个
-  // "DeepSeek V4.1 Flash"），若都匹配同一份本机数据会重复计数。
-  const consumed = new Set<string>()
-  return consoleRows
-    .filter((r) => r.usageUsd > 0)
-    .sort((a, b) => b.usageUsd - a.usageUsd)
-    .slice(0, topN)
-    .map((r) => {
-      const k = normModel(r.model)
-      const local = !consumed.has(k) ? localByNorm.get(k) : undefined
-      if (local) consumed.add(k)
-      return {
-        model: r.model,
-        cost: r.usageUsd,
-        tokens: r.tokens || local?.tokens || 0,
-        requests: r.requests,
-        source: 'console' as const
-      }
-    })
 }
 
 // ─── 本机兜底窗口（无官方数据时使用）────────────────────────────────────────
@@ -589,7 +533,8 @@ function localWindows(stats: LocalStats, now: number): ProviderWindow[] {
     limit: limitations.monthly,
     unit: 'usd',
     percent: Math.min(100, (moCost / limitations.monthly) * 100),
-    note: '滚动 30 天'
+    // 无官方数据时拿不到订阅周期边界 —— 如实标本机 30 天估算，不冒充「本月」周期真值。
+    note: '本机 30 天估算（无订阅周期信息）'
   })
   return windows
 }
@@ -730,17 +675,20 @@ export const opencodeAdapter: ProviderAdapter = {
     if (apiUsage || cookie) {
       const windows = officialWindows(apiUsage, cookie, local, nowMs)
 
-      // 分窗口的每模型明细（控制台口径）。三窗口都有 —— rolling 靠 `since` 精确对齐
-      // 5 小时窗口，周/月用 range 全量（`models?range=7d|30d`，整周/整月口径）。
-      // key 语义（与 spec 一致）：**key 存在 = 官方确认（空数组也算「无已用模型」）；
-      // key 不存在 = 该窗口抓取失败**。映射抽成纯函数，三条契约有单测钉住。
+      // 每模型明细：服务端 `usage/models?range=30d` 是滚动 30 天累计（live 实测
+      // $100.35 / 57302 次），冒充「本月」会误导；`since` 又被钳制到约 48h，按订阅
+      // 周期取不到。改由本机 db 按每个窗口的官方起点 `[startAt, now)` 聚合，行标
+      // 「本机」—— 本机只是本机份额，不与 meter 的全客户端口径混为一谈。
       const modelsByWindow: Record<string, ProviderModelRow[]> = {}
-      for (const [name, rows] of Object.entries(modelsByWindowOf(consoleDetails, WINDOW_NAMES))) {
-        modelsByWindow[name] = rows.length ? mergeConsoleModels(rows, local) : []
+      for (const w of windows) {
+        const start = w.startAt ? Date.parse(w.startAt) : NaN
+        if (!Number.isFinite(start)) continue
+        const rows = modelRowsInPeriod(local, start, nowMs)
+        if (rows.length) modelsByWindow[w.name] = rows
       }
-      const monthlyModels = consoleDetails?.models?.monthly?.length
-        ? mergeConsoleModels(consoleDetails.models.monthly, local)
-        : null
+      const monthlyWindow = windows.find((w) => w.name === WINDOW_NAMES.monthly)
+      const monthlyStart = monthlyWindow?.startAt ? Date.parse(monthlyWindow.startAt) : NaN
+      const monthlyModels = Number.isFinite(monthlyStart) ? modelRowsInPeriod(local, monthlyStart, nowMs) : []
 
       // 分窗口用量时序（官方 cost-by-day 口径，趋势区数据源）。
       // 周/月序列是 range 全量日聚合（不带 `since`），**必须客户端裁到窗口** ——
@@ -762,7 +710,7 @@ export const opencodeAdapter: ProviderAdapter = {
       )
 
       // 额外可用额度（billing/status，只读）。官方不可达时不产出 → 渲染层整块不显示。
-      // ⚠️ 用 `activeCookie`（自愈后是实时 cookie），与明细同源 —— 用旧 cookie 会拿 401。
+      // ⚠️ 用 `activeCookie`（自愈后是实时 cookie），与时序同源 —— 用旧 cookie 会拿 401。
       const extraCredit = cookie && activeCookie && cookieCred
         ? await fetchExtraCredit(ctx, activeCookie, cookieCred.workspaceId)
         : undefined
@@ -775,7 +723,7 @@ export const opencodeAdapter: ProviderAdapter = {
           ...identityOf(this),
           plan: 'Go 套餐',
           windows,
-          models: monthlyModels ?? (local ? modelRows(local) : undefined),
+          models: monthlyModels.length ? monthlyModels : undefined,
           modelsByWindow: Object.keys(modelsByWindow).length ? modelsByWindow : undefined,
           seriesByWindow: Object.keys(seriesByWindow).length ? seriesByWindow : undefined,
           extraCredit,

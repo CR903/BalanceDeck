@@ -20,6 +20,9 @@ const {
   officialSeriesNodes,
   localSeriesNodes,
   maxCostOf,
+  periodUsedOf,
+  alignSeries,
+  bucketKeyOf,
   SERIES_GRANULARITY
 } = await loadTs('src/renderer/src/seriesView.ts')
 const { bucketByHour } = await loadTs('src/renderer/src/usageHistory.ts')
@@ -192,15 +195,70 @@ console.log('\nG. bucketByHour —— 末值 / 缺口 / 纯度')
   eq(JSON.stringify(input), before, 'G5 不就地修改入参')
 }
 
+// ═══ G2. 周期边界裁切（2026-11-29：本月 = 订阅周期，不是滚动 30 天）══════════
+console.log('\nG2. 本机序列 / 周期总额按窗口边界裁切')
+{
+  const now = T0
+  const start = T0 - 3 * 86400_000
+  const bound = { startAt: new Date(start).toISOString(), resetAt: new Date(T0 + 27 * 86400_000).toISOString() }
+  const pts = [
+    { t: T0 - 30 * 86400_000, pct: 1, used: 100, unit: 'usd' }, // 订阅周期之前（旧周期）
+    { t: T0 - 2 * 86400_000, pct: 2, used: 5, unit: 'usd' },
+    { t: T0 - 1 * 86400_000, pct: 3, used: 12, unit: 'usd' }
+  ]
+  const nodes = localSeriesNodes(pts, '本月', now, bound)
+  ok(nodes.length <= 4, 'G2a 有订阅起点时桶数被周期夹住（不画 30 天）')
+  ok(nodes.every((n) => Date.parse(n.t) >= start - 86400_000), 'G2b 不画订阅周期起点之前的桶')
+  eq(periodUsedOf(pts, bound, now), 12, 'G2c 本机周期总额 = 周期内最后一个已知 used')
+  eq(periodUsedOf([], bound, now), null, 'G2d 无采样 → null（不补 0）')
+  eq(periodUsedOf(pts, { startAt: new Date(T0 - 1 * 86400_000).toISOString() }, now), 12,
+    'G2e 左闭：恰好等于起点的采样计入')
+  eq(periodUsedOf(pts, { startAt: new Date(T0 - 1 * 86400_000 + 1).toISOString() }, now), null,
+    'G2f 起点之后没有采样 → null（不拿窗口外的 100 冒充）')
+  eq(periodUsedOf(pts, { resetAt: new Date(T0 + 27 * 86400_000).toISOString() }, now), 12,
+    'G2g 只有未来的 resetAt 时取全部采样最后一个已知值（产品里月窗口总有 startAt）')
+  // 边界缺失时退回旧行为：不抛、仍产出节点（bucketByDay 从首个采样建桶，不强求 30 个）
+  const noBound = localSeriesNodes(pts, '本月', now)
+  ok(noBound.length >= 3 && noBound.some((n) => n.cost != null), 'G2h 缺边界时保持旧跨度行为（不破坏兜底）')
+}
+
+// ═══ G3. 双口径按本地日历日对齐（2026-11-29：不按下标配对）═══════════════════
+console.log('\nG3. alignSeries —— 双口径同日对齐')
+{
+  const srv = [
+    { t: 's0', label: 's0', alignKey: '2026-11-29', cost: 1, tokens: 0, requests: 0 },
+    { t: 's1', label: 's1', alignKey: '2026-11-30', cost: 2, tokens: 0, requests: 0 }
+  ]
+  const loc = [
+    { t: 'l0', label: 'l0', alignKey: '2026-11-29', cost: 3, tokens: 0, requests: 0 },
+    { t: 'l1', label: 'l1', alignKey: '2026-12-01', cost: 4, tokens: 0, requests: 0 }
+  ]
+  const a = alignSeries(srv, loc)
+  eq(a.timeline.length, 3, 'G3a 时间轴取两侧键并集')
+  ok(a.srv[0] && a.loc[0] && a.srv[0].alignKey === a.loc[0].alignKey, 'G3b 同一天两侧对齐到同一行')
+  ok(a.srv[1] && !a.loc[1], 'G3c 只有服务端的天本机侧为空（不补 0）')
+  ok(!a.srv[2] && a.loc[2], 'G3d 只有本机的天服务端侧为空')
+  eq(alignSeries([], []).timeline, [], 'G3e 两侧皆空 → 空时间轴')
+
+  const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const srvT = '2026-11-29T00:00:00Z'
+  const locT = new Date(2026, 10, 29).toISOString()
+  eq(bucketKeyOf(srvT, 'day'), localDay(new Date(srvT)), 'G3f 服务端 UTC 桶按本地日历日归键（与显示标签同源）')
+  eq(bucketKeyOf(locT, 'day'), localDay(new Date(locT)), 'G3g 本机本地零点桶按本地日历日归键')
+  ok(/T\d{2}$/.test(bucketKeyOf(srvT, 'hour')), 'G3h 小时桶键带本地小时')
+  eq(bucketKeyOf('not-a-date', 'day'), 'not-a-date', 'G3i 非法时间原样回显')
+}
+
 // ═══ H. 数据源诚实纪律（结构切片）═════════════════════════════════════════════
 console.log('\nH. 官方优先 / 本机回退标注（TrendChart + DetailView 结构切片）')
 {
   const tc = readFileSync(resolve(ROOT, 'src/renderer/src/TrendChart.tsx'), 'utf-8')
-  ok(/seriesByWindow\?\.\[name\]/.test(tc), 'H1 官方序列按窗口名取（key 存在即官方）')
-  ok(/if \(official != null\) return officialSeriesNodes/.test(tc),
-    'H2 官方 key 存在（哪怕空数组）就不退回本机 —— 空数组是「官方确认无用量」，不是「拿不到」')
-  ok(/localSeriesNodes\(/.test(tc), 'H3 官方缺失才退回本机历史')
-  ok(/本机估算/.test(tc), 'H4 本机回退必须标注「本机估算」（ADR-0002 诚实标注）')
+  ok(/seriesByWindow\?\.\[active\]/.test(tc), 'H1 服务端序列按当前窗口名取（双口径同源窗口）')
+  ok(/official != null \? officialSeriesNodes\(official\) : \[\]/.test(tc),
+    'H2 服务端 key 存在（哪怕空数组）才产出序列 —— 空数组是「确认无用量」，不是「拿不到」')
+  ok(/localSeriesNodes\(points, active, now, bound\)/.test(tc), 'H3 本机序列按窗口边界裁切（本月 = 订阅周期）')
+  ok(/本机仅为当前设备份额/.test(tc) && /口径不同，仅供核对/.test(tc),
+    'H4 双口径差异如实标注（服务端全部客户端 vs 本机份额，ADR-0002）')
   // ⚠ 只断言「不再接线」这个**机制**（import 路径 / 常量定义 / 调用），不断言注释里出现的名字 ——
   //   TrendChart 的退役说明里就写着 usageHeatmap/placeDays，整文 grep 会匹配到注释（假绿/假红）。
   ok(!/from '\.\/usageHeatmap'/.test(tc), 'H5a 不再 import 旧热力图模块（不留死接线）')

@@ -82,7 +82,7 @@ export function windowStartIso(
 }
 
 /**
- * 用量金额的最小单位：`go/status` 与 `usage/models` 的 `*MicroCents` 为 1e-8 USD 的整数字符串。
+ * 用量金额的最小单位：`go/status` 与 `cost-by-day` 的 `*MicroCents` 为 1e-8 USD 的整数字符串。
  * 唯一定义在 ./opencode-console-api —— 这里**转发**而非重定义（两份会漂）。
  * 转发是为了不改下游的 import 路径。
  */
