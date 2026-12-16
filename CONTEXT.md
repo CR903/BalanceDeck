@@ -73,7 +73,7 @@ _Avoid_：显示用量环、petRing、环形进度条、progress ring
 _Avoid_：水球、水位计、temperature（水柱不是温度计）
 
 **主供应商**（Primary Provider）：
-卡片顺序里的第一位；顺序即优先级，托盘与该位置取它来展示。
+卡片顺序里的第一位；顺序即优先级。托盘从它开始，并按同一顺序每 6 秒轮换到下一家有数据的供应商。
 _Avoid_：当前供应商、首选、current、default provider
 
 **皮肤**（Skin）：
@@ -92,7 +92,7 @@ alpha ≥ 0.16，深盘配浅 rim 且 ≥ 0.12）—— 这是球在桌面上读
 页面内没有可采样的 backdrop，它履行不了「磨砂」的宣称，留着是会骗人的注释。
 
 **托盘**（Tray）：
-macOS 菜单栏 / Windows 系统托盘的图标与标题，展示主供应商的时限窗口。
+macOS 菜单栏 / Windows 系统托盘的图标与标题，展示当前轮换到的供应商的时限窗口；每 6 秒按卡片顺序轮换，标题 / 图标 / 状态点等级取自同一个快照。
 _Avoid_：状态栏、菜单栏图标、status bar、menubar
 
 **贴边隐藏**（Dock Autohide）：

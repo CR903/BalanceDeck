@@ -246,6 +246,9 @@ function ProviderRow({
                     不用再从百分比反算。
                     <b>不配置也能用</b>，但会退回本机 opencode.db 估算 ——
                     那是<b>另一种口径</b>（本机记录、只覆盖这台机器），不只是精度变粗。
+                    <br />
+                    同类套餐添加了多个实例时，<b>每个实例需要分别授权</b>：凭据、控制台会话与
+                    浏览器分区都按实例隔离，互不共享。
                   </div>
                   <div className="auth-row">
                     <button
@@ -418,12 +421,12 @@ export function SettingsView({
     setAuthMsg('')
   }
 
-  /** 一键授权：内嵌登录窗口 → 自动抓取 cookie + workspace id 并保存 */
-  const runAuth = async (): Promise<void> => {
+  /** 一键授权：内嵌登录窗口 → 自动抓取 cookie + workspace id 并保存到**该实例** */
+  const runAuth = async (id: string): Promise<void> => {
     setAuthState('waiting')
     setAuthMsg('请在打开的窗口中登录 OpenCode 账号…')
     try {
-      const r = await window.api.startOpencodeAuth()
+      const r = await window.api.startOpencodeAuth(id)
       if (r.ok && r.providers) {
         setPayload(r.providers)
         setAuthState('ok')
@@ -609,8 +612,8 @@ export function SettingsView({
                 authState={authState}
                 authMsg={authMsg}
                 onAdvanced={setAdvancedOpen}
-                onAuth={() => void runAuth()}
-                onOpenConsole={() => void window.api.openOpencodeConsole()}
+                onAuth={() => void runAuth(p.id)}
+                onOpenConsole={() => void window.api.openOpencodeConsole(p.id)}
                 onStartEdit={() => (editingId === p.id ? setEditingId(null) : startEdit(p))}
                 onCancelEdit={() => setEditingId(null)}
                 onDraft={(patch) => setDraft((d) => ({ ...d, ...patch }))}

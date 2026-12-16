@@ -92,12 +92,23 @@ export async function runUiTestAndReport(t: TestApp): Promise<void> {
  */
 async function resolveDiagnosticCred(): Promise<{ workspaceId: string; cookie: string; from: 'partition' | 'saved' | 'none' }> {
   const { getKey, getExtra } = await import('../keystore')
-  const { readPartitionCookie } = await import('../opencode-auth')
+  const { readPartitionCookie, resolveReadPartition } = await import('../opencode-auth')
+  const { listInstances } = await import('../providers')
+  const { allowLegacyGlobalFor } = await import('../adapters/bind-instance')
+  // 与产品路径同源（opencode.ts 的 resolveCookie / bind-instance 的命名空间）：
+  // 实例私有值优先，只有该协议只有一个实例时才看旧全局值。
+  const list = await listInstances()
+  const inst = list.find((i) => i.protocol === 'opencode-go')
+  const allowLegacy = allowLegacyGlobalFor('opencode-go', list)
   const workspaceId =
-    (await getExtra('opencodeWorkspaceId')) ?? process.env.OPENCODE_GO_WORKSPACE_ID ?? ''
-  const live = await readPartitionCookie()
+    (inst ? await getExtra(`provider:${inst.id}:opencodeWorkspaceId`) : null) ??
+    (allowLegacy ? (await getExtra('opencodeWorkspaceId')) ?? process.env.OPENCODE_GO_WORKSPACE_ID ?? '' : '')
+  const partition = await resolveReadPartition(inst?.id, allowLegacy)
+  const live = await readPartitionCookie(partition)
   if (live) return { workspaceId, cookie: live, from: 'partition' }
-  const saved = (await getKey('opencodeCookie')) ?? process.env.OPENCODE_GO_COOKIE ?? ''
+  const saved =
+    (inst ? await getKey(`${inst.id}:opencodeCookie`) : null) ??
+    (allowLegacy ? (await getKey('opencodeCookie')) ?? process.env.OPENCODE_GO_COOKIE ?? '' : '')
   return { workspaceId, cookie: saved, from: saved ? 'saved' : 'none' }
 }
 

@@ -103,7 +103,23 @@ alignSeries(nodes, localNodes): { timeline, srv, loc } // 按 alignKey 并集对
 
 ### 3.1 授权会话
 
-分区 `persist:opencode-auth`。**两条 cookie 都要带**（`buildCookieHeader` 按域全量收集）：
+**分区按实例隔离**（`src/main/opencode-partition.ts`）：旧全局是 `persist:opencode-auth`；
+实例分区是 `persist:opencode-auth:<实例id 清洗后>`。同一个协议有多个实例时，任何实例都
+**不得**回退旧全局分区；只有一个实例时才允许读旧分区（升级兼容）。多实例用户需分别点
+「一键授权」，否则第二个套餐会读到第一个的会话。
+
+**凭据也按实例命名空间**（`bind-instance.ts` 重定向，适配器只写逻辑键）：
+
+| 逻辑键 | 实际落点 | 说明 |
+|---|---|---|
+| `opencodeCookie`（key） | `<实例id>:opencodeCookie` | 加密 items；自愈写回也只写实例键 |
+| `opencodeWorkspaceId`（extra） | `provider:<实例id>:opencodeWorkspaceId` | 明文 extras |
+| `opencodeActive`（extra） | `provider:<实例id>:opencodeActive` | 多 key 活动索引 |
+
+旧全局键**只在单实例时回退且只读不删**。`auth.json` / `opencode.db` 的本机凭据同理：
+多实例下不注入（它们属于本机，不属于某个套餐）。
+
+**两条 cookie 都要带**（`buildCookieHeader` 按域全量收集）：
 
 | Cookie | 角色 |
 |---|---|
@@ -351,8 +367,11 @@ return res.status === 200
 // WRONG —— setKey 写 items，getExtra 读 extras，两个不相干的 map，永远 null
 const cookie = (await getExtra('opencodeCookie')) ?? ''
 
-// CORRECT —— 与产品 resolveCookie 同源：分区实时优先，保存值兜底，用 getKey
-const cookie = (await readPartitionCookie()) ?? (await getKey('opencodeCookie')) ?? ''
+// CORRECT —— 与产品 resolveCookie 同源：实例分区实时优先，实例保存值兜底，用 getKey；
+// 只有单实例才回退旧全局分区/旧全局键（多实例回退 = 串号）
+const partition = authPartitionFor(instanceId)
+const cookie =
+  (await readPartitionCookie(partition)) ?? (await getKey(`${instanceId}:opencodeCookie`)) ?? ''
 ```
 
 ### 7.4 `since` 只给窗口落在保留期内的场景（周/月不带）

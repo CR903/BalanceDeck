@@ -23,8 +23,8 @@ usage-history 格式（usageStore.ts:17-18, 50-63）：`{ version: 1, days: { 'Y
 
 ## keystore：items（加密）与 extras（明文）的两个世界
 
-- **items = 加密凭据**：`safeStorage`（macOS Keychain / Windows DPAPI，keystore.ts:16-18）；加密不可用兜底 `'plain:' + base64` 前缀标记（store.ts:76），读侧两种都兼容（store.ts:85-86）。存各 provider 的 API key（`getKey/setKey` 按 providerId）与 **TTS 自定义 token**——token 是凭据**必须落 items**，⛔ 禁止写 extras（ipc.ts:270-281，键名 `ttsSecretKey(id)`，channel `tts:setSecret` / `tts:hasSecret`）。
-- **extras = 明文偏好**：刷新频率 `refreshInterval`、workspaceId `opencodeWorkspaceId`、保留期 `sample:usageHistoryDays`、皮肤等 `ui:*` 键。
+- **items = 加密凭据**：`safeStorage`（macOS Keychain / Windows DPAPI，keystore.ts:16-18）；加密不可用兜底 `'plain:' + base64` 前缀标记（store.ts:76），读侧两种都兼容（store.ts:85-86）。存各 provider 的 API key（`getKey/setKey` 按 providerId，OpenCode 实例级 cookie 是 `<实例id>:opencodeCookie`）与 **TTS 自定义 token**——token 是凭据**必须落 items**，⛔ 禁止写 extras（ipc.ts:270-281，键名 `ttsSecretKey(id)`，channel `tts:setSecret` / `tts:hasSecret`）。
+- **extras = 明文偏好**：刷新频率 `refreshInterval`、保留期 `sample:usageHistoryDays`、皮肤等 `ui:*` 键。OpenCode 实例级配置是 `provider:<实例id>:opencodeWorkspaceId` / `provider:<实例id>:opencodeActive`；旧全局 `opencodeWorkspaceId` 只在单实例时回退且**只读不删**（多实例回退会串号，见 [../architecture/adapter-protocol.md](./adapter-protocol.md)）。
 - **访问面：main 独占**。renderer 只能经 preload 的 `extras:get/set` 间接改 extras（ipc.ts:250-258）；token 只能走 `tts:setSecret`；scheduler 轮中以 `getKey/getExtra` 注入 `collectAll`（scheduler.ts:114-116），叠加环境变量兜底 `envValueFor`/`envExtraFor`（scanner.ts）。
 - `keystore.ts` 导出 `keystoreStore` 与五个转发别名（keystore.ts:22-26）：消费方一律 import keystore 的导出名；`store.ts` 的 `createStore` 接受 `{ filePath, crypto }` 注入，与 `usage-history.ts` 的装配形状同构。
 

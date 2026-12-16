@@ -1,0 +1,11 @@
+{"file": ".trellis/spec/adapters/index.md", "reason": "适配器分层、CollectContext 接缝与新增 provider 的约束"}
+{"file": ".trellis/spec/adapters/opencode-console.md", "reason": "OpenCode 控制台凭据、授权会话、窗口口径与既有契约"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "keystore items/extras 两个命名空间与渲染层状态边界"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "App.tsx 托盘图标 effect 的既有写法与依赖约束"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "IPC 入参逐字段复验；实例 id 会拼进存储键名"}
+{"file": ".trellis/spec/guides/external-api-integration.md", "reason": "第三方 API 集成时的凭据/如实展示/诊断同源原则"}
+{"file": "docs/knowledge/main/architecture/adapter-protocol.md", "reason": "代码适配器、bind-instance 与 collectAll 的现有分工"}
+{"file": "docs/knowledge/main/architecture/persistence-map.md", "reason": "secrets.bin 键空间、extras 明文偏好与 usage-history 边界"}
+{"file": "docs/knowledge/main/architecture/scheduler-lifecycle.md", "reason": "采集轮次、托盘回调与快照推送时机"}
+{"file": "docs/knowledge/main/troubleshooting/opencode-usage-cycle-scope.md", "reason": "OpenCode 窗口口径的历史坑，避免隔离时改错窗口来源"}
+{"file": "docs/knowledge/frontend/architecture/view-tree-map.md", "reason": "渲染层视图/托盘派生逻辑的位置索引"}

@@ -35,6 +35,22 @@ export interface CollectResponse {
   text: string
 }
 
+/**
+ * 凭据作用域：当前适配器绑在哪个供应商实例上、能不能回退旧版全局凭据。
+ *
+ * 由实例绑定层（./bind-instance）**唯一填写**，适配器只读。纯增量字段：
+ * 直接调用适配器的老代码（测试 / 诊断脚本）不传它，行为与从前逐字相同。
+ */
+export interface CredentialScope {
+  /** 当前适配器绑定的供应商实例 id（形如 inst:…；迁移后的旧实例可能是预设 id） */
+  instanceId: string
+  /**
+   * 是否允许回退到旧版全局凭据；**同协议只有 1 个实例时为 true**。
+   * 多实例时必须为 false：任何回退都可能把 A 的会话交给 B。
+   */
+  allowLegacyGlobal: boolean
+}
+
 export interface CollectContext {
   now: Date
   /** 读取凭据（密钥链 → 环境变量回退），无凭据返回 null */
@@ -47,6 +63,8 @@ export interface CollectContext {
    * 测试注入桩，因此适配器可以在纯 node 里跑完整链路。
    */
   request(req: CollectRequest): Promise<CollectResponse>
+  /** 实例凭据作用域；缺省 = 旧行为（允许全局回退、无实例命名空间） */
+  credentialScope?: CredentialScope
 }
 
 export interface ProviderAdapter {

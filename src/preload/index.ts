@@ -64,9 +64,11 @@ const api = {
     ipcRenderer.invoke('providers:setGroup', id, groupId),
   setTrayIcon: (key: string, png1x: string, png2x: string): void =>
     ipcRenderer.send('tray:icon', key, png1x, png2x),
-  startOpencodeAuth: (): Promise<OpencodeAuthResponse> => ipcRenderer.invoke('opencode:auth'),
+  startOpencodeAuth: (instanceId: string): Promise<OpencodeAuthResponse> =>
+    ipcRenderer.invoke('opencode:auth', instanceId),
   cancelOpencodeAuth: (): void => ipcRenderer.send('opencode:auth-cancel'),
-  openOpencodeConsole: (): Promise<void> => ipcRenderer.invoke('opencode:open-console'),
+  openOpencodeConsole: (instanceId: string): Promise<void> =>
+    ipcRenderer.invoke('opencode:open-console', instanceId),
   getExtras: (keys: string[]): Promise<Record<string, string>> => ipcRenderer.invoke('extras:get', keys),
   setExtras: (patch: Record<string, string>): Promise<void> => ipcRenderer.invoke('extras:set', patch),
 

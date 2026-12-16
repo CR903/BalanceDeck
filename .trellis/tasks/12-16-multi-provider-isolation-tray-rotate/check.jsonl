@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/adapters/opencode-console.md", "reason": "检查凭据隔离后 OpenCode 各数源优先级与窗口口径未被破坏"}
+{"file": ".trellis/spec/adapters/index.md", "reason": "检查接缝增量保持向后兼容、适配器未绕过采集引擎"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "检查 cookie 仍落加密 items、workspace 落 extras，未混用命名空间"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "检查 App.tsx 图标 effect 的依赖与清理仍符合规范"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "检查渲染层 → IPC → 主进程 → 适配器 → 托盘的数据流一致"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "检查轮换/凭据作用域逻辑没有在第二处重复实现"}
+{"file": "docs/knowledge/main/architecture/adapter-protocol.md", "reason": "复核绑定层职责与托盘/适配器分工"}
+{"file": "docs/knowledge/main/architecture/persistence-map.md", "reason": "复核实例私有键与旧全局键的存储位置和迁移说明"}

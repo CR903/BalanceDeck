@@ -13,7 +13,7 @@ import { qwenAdapter } from './qwen'
 import { volcAdapter } from './volc'
 import { PROTOCOLS, protocolById } from './protocols'
 import { createProtocolAdapter } from './protocol-adapter'
-import { bindInstance } from './bind-instance'
+import { allowLegacyGlobalFor, bindInstance } from './bind-instance'
 
 /**
  * 代码实现的协议（声明表达不了的那些）：
@@ -55,7 +55,8 @@ export function buildAdapters(instances: ProviderInstance[]): ProviderAdapter[] 
     }
     const base = CODE_ADAPTERS[inst.protocol]
     if (base) {
-      out.push(bindInstance(base, inst))
+      // 同协议多实例时严格隔离旧全局凭据（判据见 allowLegacyGlobalFor）
+      out.push(bindInstance(base, inst, { allowLegacyGlobal: allowLegacyGlobalFor(inst.protocol, instances) }))
       continue
     }
     // 未知协议（历史数据）→ 通用宽容解析，与旧实现 custom.ts 的 switch 默认分支一致

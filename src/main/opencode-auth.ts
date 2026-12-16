@@ -8,6 +8,7 @@ import {
   buildConsoleHeaders,
   findOrgId
 } from './adapters/opencode-console-api'
+import { authPartitionFor, LEGACY_AUTH_PARTITION } from './opencode-partition'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // OpenCode 网页授权：内嵌浏览器窗口登录 → 自动抓取控制台 cookie + workspace id
@@ -36,7 +37,8 @@ import {
 // 另外 id 前缀要同时认 `org_` 与 `wrk_`：控制台正把 workspace 改名 org。
 // ═══════════════════════════════════════════════════════════════════════════════
 
-const PARTITION = 'persist:opencode-auth' // 持久分区：登录一次后记住，再次授权免登录
+// 分区不再只有一个：每个供应商实例一个 persist:opencode-auth:<id>（见 opencode-partition.ts）。
+// 旧分区 persist:opencode-auth 保留给单实例兼容与诊断路径。
 const LOGIN_URL = `${CONSOLE_ORIGIN}${LOGIN_PATH}`
 const POLL_MS = 900
 const TIMEOUT_MS = 5 * 60_000
@@ -51,6 +53,8 @@ export interface OpencodeAuthResult {
 
 let authWin: BrowserWindow | null = null
 let inflight: Promise<OpencodeAuthResult> | null = null
+/** 在飞授权对应的分区：不同实例同时点授权时必须拒绝，而不是把 A 的结果当 B 的 */
+let inflightPartition = ''
 
 /** 当前是否有授权窗口在等待（渲染层用于显示状态） */
 export function isOpencodeAuthRunning(): boolean {
@@ -133,15 +137,23 @@ async function discoverWorkspace(cookie: string): Promise<string | null> {
 
 /**
  * 打开授权窗口，返回抓取结果。
- * 同一时刻只允许一个授权流程（重复调用返回同一个 Promise）。
+ * 同一实例同一时刻只允许一个授权流程（重复调用聚焦已有窗口、返回同一个 Promise）；
+ * 不同实例并发时直接拒绝 —— 只有一个授权窗口，返回别人的 Promise 会把 A 的
+ * workspace 写进 B 的命名空间。
  */
-export function startOpencodeAuth(): Promise<OpencodeAuthResult> {
+export function startOpencodeAuth(instanceId?: string): Promise<OpencodeAuthResult> {
+  const partition = authPartitionFor(instanceId)
   if (inflight) {
-    authWin?.focus()
-    return inflight
+    if (inflightPartition === partition) {
+      authWin?.focus()
+      return inflight
+    }
+    return Promise.resolve({ ok: false, error: '另一个实例的授权窗口正在等待，请先完成或取消它' })
   }
-  inflight = runAuth().finally(() => {
+  inflightPartition = partition
+  inflight = runAuth(partition).finally(() => {
     inflight = null
+    inflightPartition = ''
   })
   return inflight
 }
@@ -158,9 +170,9 @@ export function cancelOpencodeAuth(): void {
  * （iron-session 行为），保存下来的副本永远慢一步 → 下次请求必然被判失效。
  * 分区由浏览器会话自动跟随轮换，是唯一可靠的来源。
  */
-export async function readPartitionCookie(): Promise<string | null> {
+export async function readPartitionCookie(partition: string = LEGACY_AUTH_PARTITION): Promise<string | null> {
   try {
-    const ses = session.fromPartition(PARTITION)
+    const ses = session.fromPartition(partition)
     return buildCookieHeader(await ses.cookies.get({ domain: 'opencode.ai' }))
   } catch {
     return null
@@ -168,14 +180,36 @@ export async function readPartitionCookie(): Promise<string | null> {
 }
 
 /**
+ * 读凭据时该用哪个分区：实例分区优先；只有单实例兼容时才回退旧分区。
+ *
+ * 判据是「实例分区里有没有 auth cookie」而不是单纯的开关：单实例用户升级后旧分区
+ * 里还有活会话，必须继续用它（不要求重新授权）；一旦同协议分了多个实例，
+ * 旧分区不再属于任何实例。
+ *
+ * 单点定义：适配器（读窗口 / 自愈）与诊断脚本都走这里，避免两处各写一套回退顺序。
+ */
+export async function resolveReadPartition(
+  instanceId: string | undefined,
+  allowLegacyGlobal: boolean
+): Promise<string> {
+  const own = authPartitionFor(instanceId)
+  if (own === LEGACY_AUTH_PARTITION) return own
+  if (!allowLegacyGlobal) return own
+  return (await readPartitionCookie(own)) ? own : LEGACY_AUTH_PARTITION
+}
+
+/**
  * 读取授权分区里的实时 cookie 并验证。
  * 用途：已保存的 cookie 可能因服务端轮换而失效；只要授权窗口的会话还在，
  * 就能静默刷新，无需用户重新登录。
  */
-export async function readLiveCookie(workspaceId: string): Promise<string | null> {
+export async function readLiveCookie(
+  workspaceId: string,
+  partition: string = LEGACY_AUTH_PARTITION
+): Promise<string | null> {
   if (!workspaceId) return null
   try {
-    const cookie = await readPartitionCookie()
+    const cookie = await readPartitionCookie(partition)
     if (!cookie) return null
     return (await verifyCookie(cookie, workspaceId)) ? cookie : null
   } catch {
@@ -183,8 +217,8 @@ export async function readLiveCookie(workspaceId: string): Promise<string | null
   }
 }
 
-async function runAuth(): Promise<OpencodeAuthResult> {
-  const ses: Session = session.fromPartition(PARTITION)
+async function runAuth(partition: string): Promise<OpencodeAuthResult> {
+  const ses: Session = session.fromPartition(partition)
 
   return new Promise<OpencodeAuthResult>((resolve) => {
     let settled = false
@@ -223,7 +257,7 @@ async function runAuth(): Promise<OpencodeAuthResult> {
         minimizable: false,
         maximizable: false,
         webPreferences: {
-          partition: PARTITION,
+          partition,
           nodeIntegration: false,
           contextIsolation: true,
           // 登录页可能用 OAuth 弹窗，允许新窗口并复用同一分区

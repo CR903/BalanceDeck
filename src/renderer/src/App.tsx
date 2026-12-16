@@ -1034,20 +1034,30 @@ export default function App(): React.JSX.Element {
 
   const current = state.snapshots.find((s) => s.id === openId)
 
-  // 托盘图标随「优先级第一位」的供应商变化（卡片顺序 = 用户定义的优先级）
-  const primaryMark = (state.snapshots.find((s) => s.status === 'ok' && s.windows.length > 0) ?? state.snapshots[0])?.mark
+  // 托盘图标：渲染层把**所有**供应商的 logo 各栅格化一次送主进程。
+  // 状态栏在多家供应商之间轮换（main/tray.ts），轮到谁就取谁的图标 —— 若只在轮换时
+  // 再走 IPC 就永远慢一拍，而主进程没有栅格化能力，所以这里一次性给全。
+  // 依赖键用 join 后的字符串：数组每次渲染都是新对象，会让 effect 每帧重跑。
+  const trayMarks = [...new Set(state.snapshots.map((s) => s.mark).filter((m): m is string => !!m))].sort()
+  const trayMarksKey = trayMarks.join('|')
   useEffect(() => {
-    if (!primaryMark) return
+    const marks = trayMarksKey ? trayMarksKey.split('|') : []
     let cancelled = false
-    void renderTrayIcon(primaryMark)
-      .then(({ png1x, png2x }) => {
-        if (!cancelled) window.api.setTrayIcon(primaryMark, png1x, png2x)
-      })
-      .catch(() => {})
+    void (async () => {
+      for (const mark of marks) {
+        try {
+          const { png1x, png2x } = await renderTrayIcon(mark)
+          if (cancelled) return
+          window.api.setTrayIcon(mark, png1x, png2x)
+        } catch {
+          // 单个图标失败不影响其它供应商；主进程那边会保留旧图标
+        }
+      }
+    })()
     return () => {
       cancelled = true
     }
-  }, [primaryMark])
+  }, [trayMarksKey])
 
   // Esc：详情/设置返回主页（悬浮组件的通用习惯）
   useEffect(() => {

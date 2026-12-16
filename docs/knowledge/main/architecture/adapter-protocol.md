@@ -20,7 +20,8 @@
 ## 三级路由与并行采集
 
 - 声明式协议工厂 `protocol-adapter.ts:40 createProtocolAdapter(decl, inst)`：取 key → Base URL 三级（extras `provider:<id>:baseUrl` 覆盖 → `inst.baseUrl` → `decl.defaultBaseUrl`，:60-61）→ `decl.probe(baseUrl)` → `readJson` → 401/403/404 状态映射（:26）→ `decl.read(body)` 铸窗口。协议表在 `protocols.ts`。
-- 代码适配器是**单例基座**，靠 `bind-instance.ts:26 bindInstance(base, inst)` 绑实例，只做三件事：凭据查找重定向到实例 id、Base URL 覆盖、快照身份重盖。⚠️ 特例：`setKey` **必须透传**（cookie 自愈靠它，:52 注释记录了漏传导致自愈失效的坑）。
+- 代码适配器是**单例基座**，靠 `bind-instance.ts` 的 `bindInstance(base, inst, opts?)` 绑实例：凭据查找重定向到实例 id、Base URL 覆盖、快照身份重盖，并填写 `CollectContext.credentialScope = { instanceId, allowLegacyGlobal }`。⚠️ 特例：`setKey` **必须透传**（cookie 自愈靠它），且 `opencodeCookie` 的 `setKey` 要落到实例命名空间而不是旧全局键。
+- **多实例凭据隔离**：同一协议有多个实例时 `allowLegacyGlobal=false`，绑定层必须切断 `opencodeCookie` / `opencodeWorkspaceId` / `opencodeActive` / `opencodeKeys` 等旧全局回退；只有单实例才允许兼容回退。判据只有一处：`allowLegacyGlobalFor`（`bind-instance.ts`），`buildAdapters` 与 `providers.ts` 共用。实例私有位置：`<实例id>:opencodeCookie`（加密 items）、`provider:<实例id>:opencodeWorkspaceId` / `opencodeActive`（extras）。授权分区同理按实例切（见 [../../../../.trellis/spec/adapters/opencode-console.md §3.1]）。
 - 路由 `index.ts:47 buildAdapters(instances)` 纯函数三级：`protocolById` 命中 → 协议工厂；`CODE_ADAPTERS`(:27，opencode/claude-code/codex/copilot/cursor/gemini/antigravity/minimax/qwen/volc) → `bindInstance`；都没有 → `PROTOCOLS.generic` 兜底。
 - 调度 `collect.ts:22 collectAll`：`Promise.all` 扇出 + **每适配器单独 catch**（单个失败铸成 `errSnap`，不 fail-fast）。并行是必须的——刷新频率可到 10s，串行会被慢接口拖垮。
 
@@ -34,7 +35,7 @@
 
 | 文件 | 管什么 |
 |---|---|
-| `opencode.ts` | 装配 + 三层数源优先级：官方 API `GET /zen/go/v1/usage`（多 key 轮换 :645-668）→ 控制台 cookie → 本机 opencode.db。**百分比+重置时间永远以官方为准，不用本机推算**；`fetchExtraCredit` 失败返回 undefined（不显示 0，:605） |
+| `opencode.ts` | 装配 + 三层数源优先级：官方 API `GET /zen/go/v1/usage`（多 key 轮换）→ 控制台 cookie → 本机 opencode.db。**百分比+重置时间永远以官方为准，不用本机推算**；`fetchExtraCredit` 失败返回 undefined（不显示 0）。多实例下只用自己的 key / 分区，不回退旧全局凭据（见上条） |
 | `opencode-cookie.ts` | cookie 会话读控制台配额窗口（`fetchUsageViaCookie`/`parseGoStatus`、`WINDOW_SPANS`:48） |
 | `opencode-console-api.ts` | 端点与协议常量（`CONSOLE_ORIGIN`:26、`buildConsoleHeaders`:169 含 `x-org-id`、`classifyConsoleStatus`:182） |
 | `opencode-local.ts` + `local-scan-host.ts` + `local-scan-worker.ts` | 本机 db 扫描口径唯一来源（SQL 投影/rowid 增量/变更探测，`createLocalScanner`:413）；全量扫描搬 worker 的契约见 [worker-offload](../guides/worker-offload.md)——worker 只 import host 的**类型**，不许复制第二份投影 SQL |

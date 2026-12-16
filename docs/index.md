@@ -1,6 +1,12 @@
 # BalanceDeck 开发日志索引
 
-## 2026-11
+### 2026-12
+
+| 日期 | 任务 | 工作内容 | 提交 | 备注 |
+|------|------|----------|------|------|
+| [2026-12-16](daily/2026-12/2026-12-16_multi-provider-isolation-tray-rotate.md) | 12-16-multi-provider-isolation-tray-rotate | 多套餐凭据/授权分区按实例隔离（多实例切断旧全局回退）+ 状态栏 6 秒轮换（标题/图标/等级同源） | 本任务提交 | 133/559/510 项断言全绿；真机双账号待验收 |
+
+### 2026-11
 
 | 日期 | 任务 | 工作内容 | 提交 | 备注 |
 |------|------|----------|------|------|
@@ -8,7 +14,7 @@
 | [2026-11-29](daily/2026-11/2026-11-29_release-013-dual-platform.md) | 11-29-release-013-dual-platform | 发布 0.1.3 双平台安装包到 GitHub Release：dmg/mac.zip/win.zip 三个 assets 上传并下载回读校验 | fa9ffe7 / v0.1.3 | Mac 签名未公证、Win 仅 zip（无 wine） |
 | [2026-11-29](daily/2026-11/2026-11-29_opencode-cycle-window-unify.md) | 11-29-opencode-cycle-window-unify | opencode 详情/趋势/模型明细改按订阅周期：本机周期优先 + 服务端 30 天兜底并标注，趋势服务端+本机双口径 | fa9ffe7 / v0.1.3 | 实测 since 仍钳制 48h；历届对比暂不做 |
 
-## 2026-10
+### 2026-10
 
 | 日期 | 日志 | 任务 |
 |---|---|---|

@@ -42,6 +42,7 @@ import {
   listInstances
 } from './providers'
 import { startOpencodeAuth, cancelOpencodeAuth } from './opencode-auth'
+import { allowLegacyGlobalFor } from './adapters/bind-instance'
 import { PREDICT_KEYS } from '../shared/usage-predict'
 import type { ProviderPatch, AddProviderPayload, ProvidersPayload, PetMenuModel } from '../shared/types'
 
@@ -142,6 +143,8 @@ export function registerIpc(): void {
   ipcMain.handle('providers:update', async (_e, patch: ProviderPatch) => {
     if (!patch || typeof patch.id !== 'string' || !patch.id) return providersPayload()
     const id = patch.id
+    // 实例存在性：cookie / workspace 会拼进实例命名空间的键名，不存在的 id 只会写出垃圾
+    const inst = (await listInstances()).find((i) => i.id === id)
     if (typeof patch.enabled === 'boolean') {
       await setInstanceEnabled(id, patch.enabled)
     }
@@ -156,14 +159,15 @@ export function registerIpc(): void {
     } else if (typeof patch.key === 'string' && patch.key.trim()) {
       await setKey(id, patch.key.trim())
     }
-    // OpenCode 控制台 cookie（全局凭据，用于获取与控制台一致的小数精度）
-    if (typeof patch.cookie === 'string' && patch.cookie.trim()) {
+    // OpenCode 控制台 cookie / workspace：按**实例**隔离（与采集层同一命名空间）。
+    // 旧全局键只在单实例时被读取，永不在这里被覆盖。
+    if (inst && typeof patch.cookie === 'string' && patch.cookie.trim()) {
       const { normalizeCookie } = await import('./adapters/opencode-cookie')
       const normalized = normalizeCookie(patch.cookie)
-      if (normalized) await setKey('opencodeCookie', normalized)
+      if (normalized) await setKey(`${id}:opencodeCookie`, normalized)
     }
-    if (typeof patch.workspaceId === 'string' && patch.workspaceId.trim()) {
-      await setExtra('opencodeWorkspaceId', patch.workspaceId.trim())
+    if (inst && typeof patch.workspaceId === 'string' && patch.workspaceId.trim()) {
+      await setExtra(`provider:${id}:opencodeWorkspaceId`, patch.workspaceId.trim())
     }
     refreshNow()
     return providersPayload()
@@ -217,16 +221,24 @@ export function registerIpc(): void {
 
   // ─── OpenCode 网页授权（内嵌浏览器登录 → 自动抓取 cookie + workspace id）──
 
-  ipcMain.handle('opencode:auth', async () => {
-    const r = await startOpencodeAuth()
+  ipcMain.handle('opencode:auth', async (_e, instanceId: unknown) => {
+    // 实例 id 会拼进凭据键与授权分区：先复验类型，再确认它真的在注册表里
+    if (typeof instanceId !== 'string' || !instanceId) {
+      return { ok: false, error: '缺少供应商实例 id' }
+    }
+    if (!(await listInstances()).some((i) => i.id === instanceId)) {
+      return { ok: false, error: '供应商实例不存在' }
+    }
+    const r = await startOpencodeAuth(instanceId)
     if (!r.ok || !r.cookie || !r.workspaceId) {
       return { ok: false, error: r.error ?? '登录未完成' }
     }
     const { normalizeCookie } = await import('./adapters/opencode-cookie')
     const normalized = normalizeCookie(r.cookie)
     if (!normalized) return { ok: false, error: 'Cookie 格式无效，请重试' }
-    await setKey('opencodeCookie', normalized)
-    await setExtra('opencodeWorkspaceId', r.workspaceId)
+    // 只写该实例的命名空间：A 的会话不能被 B 的授权覆盖
+    await setKey(`${instanceId}:opencodeCookie`, normalized)
+    await setExtra(`provider:${instanceId}:opencodeWorkspaceId`, r.workspaceId)
     refreshNow()
     return { ok: true, workspaceId: r.workspaceId, providers: await providersPayload() }
   })
@@ -237,10 +249,17 @@ export function registerIpc(): void {
   //
   // 2026-09-26：控制台重写为纯客户端 SPA，旧的 `/workspace/<wid>/go` 已 302 到登录页、
   // `/auth` 也只是 302 到 `/console/login`。两个分支都要跟着搬到 `/console` 形状。
-  ipcMain.handle('opencode:open-console', async () => {
+  ipcMain.handle('opencode:open-console', async (_e, instanceId: unknown) => {
     const { shell } = await import('electron')
     const { CONSOLE_ORIGIN } = await import('./adapters/opencode-console-api')
-    const wid = (await getExtra('opencodeWorkspaceId')) ?? process.env.OPENCODE_GO_WORKSPACE_ID ?? ''
+    const list = await listInstances()
+    const id = typeof instanceId === 'string' && instanceId ? instanceId : null
+    const inst = id ? list.find((i) => i.id === id) : undefined
+    // 与采集层同一判据（allowLegacyGlobalFor）：只有该协议只有一个实例时才看旧全局 workspace
+    const allowLegacy = allowLegacyGlobalFor('opencode-go', list)
+    const own = inst ? await getExtra(`provider:${inst.id}:opencodeWorkspaceId`) : null
+    const wid =
+      own ?? (allowLegacy ? (await getExtra('opencodeWorkspaceId')) ?? process.env.OPENCODE_GO_WORKSPACE_ID ?? '' : '')
     const url = wid ? `${CONSOLE_ORIGIN}/workspace/${wid}/go` : `${CONSOLE_ORIGIN}/login`
     await shell.openExternal(url)
   })

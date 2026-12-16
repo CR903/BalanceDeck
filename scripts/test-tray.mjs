@@ -122,6 +122,76 @@ eq(
 )
 eq(primarySnapshot([])?.id, undefined, '空列表安全')
 
+// ─── 托盘轮换（main/tray-rotate.ts）──────────────────────────────────────────
+//
+// 轮换的正确性全在「选谁」上：集合（只轮有数据的）、对账（刷新/排序不跳回）、
+// 步进（单供应商不闪）、同源（标题/图标/等级来自同一个快照）。
+// tray.ts 本身 import electron 加载不了，所以把状态机拆成纯函数后在这里钉住。
+const {
+  TRAY_ROTATE_MS,
+  rotationIds,
+  reconcileRotationIndex,
+  advanceRotationIndex,
+  traySelectionAt
+} = await loadTs('src/main/tray-rotate.ts')
+
+const sA = snap({
+  id: 'a',
+  name: 'A',
+  mark: 'deepseek',
+  windows: [{ name: '本周', used: 1, limit: 10, unit: 'usd', percent: 10 }]
+})
+const sB = snap({
+  id: 'b',
+  name: 'B',
+  mark: 'opencode',
+  windows: [{ name: '本周', used: 9, limit: 10, unit: 'usd', percent: 90 }]
+})
+const sErr = snap({ id: 'err', name: 'E', status: 'error', windows: [] })
+const sNoWin = snap({ id: 'no', name: 'N', windows: [] })
+
+console.log('\n托盘轮换 · 集合')
+eq(TRAY_ROTATE_MS, 6000, '轮换间隔 6 秒（与悬浮球一致）')
+eq(rotationIds([sErr, sA, sNoWin, sB]), ['a', 'b'], '只轮有数据的（ok 且窗口非空），顺序 = 快照顺序')
+eq(rotationIds([sA, sB]), ['a', 'b'], '全部有数据时按原顺序')
+eq(rotationIds([sErr, sNoWin]), ['err'], '一个都没有 → 只留第一位（不显示假数据、不闪）')
+eq(rotationIds([sNoWin, sErr]), ['no'], '一个都没有时取第一位本身')
+eq(rotationIds([]), [], '空列表 → 空集合')
+
+console.log('\n托盘轮换 · 对账（刷新 / 排序不跳回第一位）')
+eq(reconcileRotationIndex(['a', 'b', 'c'], 1, ['a', 'b', 'c']), 1, '集合不变 → 索引不动')
+eq(reconcileRotationIndex(['a', 'b', 'c'], 1, ['c', 'b', 'a']), 1, '顺序变了 → 索引跟随当前 id（b 现在在第 1 位）')
+eq(reconcileRotationIndex(['a', 'b'], 1, ['b', 'a']), 0, '当前 id 移到第 0 位 → 索引跟到 0')
+eq(reconcileRotationIndex(['a', 'b'], 1, ['a']), 0, '当前 id 消失 → 回 0')
+eq(reconcileRotationIndex([], 0, ['a']), 0, '首次对账 → 0')
+eq(reconcileRotationIndex(['a'], 3, ['a']), 0, '越界索引不抛，回 0')
+
+console.log('\n托盘轮换 · 步进')
+eq(advanceRotationIndex(0, 0), 0, '空集合恒 0')
+eq(advanceRotationIndex(0, 1), 0, '单供应商恒 0（不轮换、不闪烁）')
+eq(advanceRotationIndex(0, 2), 1, '0 → 1')
+eq(advanceRotationIndex(1, 2), 0, '1 → 0（回绕）')
+eq(advanceRotationIndex(2, 3), 0, '2 → 0（三家里回绕）')
+
+console.log('\n托盘轮换 · 同源选取（id / mark / level 来自同一个快照）')
+eq(traySelectionAt([sA, sB], ['a', 'b'], 0), { id: 'a', mark: 'deepseek', level: 'ok' }, '第一项：mark 与等级都是 A 的')
+eq(
+  traySelectionAt([sA, sB], ['a', 'b'], 1),
+  { id: 'b', mark: 'opencode', level: 'danger' },
+  '第二项：mark 与等级都是 B 的（不是全局最严重的混合）'
+)
+eq(
+  traySelectionAt([sB, sA], ['a', 'b'], 0),
+  { id: 'a', mark: 'deepseek', level: 'ok' },
+  '按 id 找快照，不按下标（快照顺序与轮换集合顺序可以不同）'
+)
+eq(traySelectionAt([sA], [], 0), { id: '', level: 'ok' }, '空集合 → 空 id、ok 档（无点）')
+eq(
+  traySelectionAt([sA, sB], ['a', 'b'], 9),
+  { id: 'a', mark: 'deepseek', level: 'ok' },
+  '越界索引回退到第一项'
+)
+
 console.log('其他')
 eq(qualitySuffix(snap({ dataQuality: 'cached' })), '（缓存）', 'tooltip 缓存后缀')
 eq(qualitySuffix(snap({ dataQuality: 'local' })), '（本机估算）', 'tooltip 估算后缀')
@@ -404,6 +474,39 @@ ok(
   /\.length\s*<\s*size\s*\*\s*size\s*\*\s*4/.test(trayCode),
   'tray.ts 画状态点前校验位图长度（paintBadge 的内部守卫不可测，这道是唯一生效的防线）'
 )
+
+// 守卫 7 · 轮换的状态机必须由 tray.ts 使用：
+//   · traySelectionAt 保证标题 / 等级 / 图标同源（各取各的就会出现 A 的图标 + B 的数字）
+//   · TRAY_ROTATE_MS 保证 6 秒只有一个出处（与悬浮球一致）
+ok(/\btraySelectionAt\s*\(/.test(trayCode), 'tray.ts 的标题/等级/图标取自 traySelectionAt（同源）')
+ok(/\bTRAY_ROTATE_MS\b/.test(trayCode), 'tray.ts 用 TRAY_ROTATE_MS 定时（6 秒只有一个出处）')
+ok(/},\s*TRAY_ROTATE_MS\)/.test(trayCode), '轮换定时器真的以 TRAY_ROTATE_MS 为间隔（不是别处的常量）')
+ok(/setInterval\(/.test(trayCode), 'tray.ts 真的起了轮换定时器（不是只定义常量）')
+ok(
+  /rotateIndex = advanceRotationIndex\(rotateIndex, rotateIds\.length\)/.test(trayCode),
+  '定时器每跳推进一次轮换索引'
+)
+ok(
+  /rotateIndex = reconcileRotationIndex\(rotateIds, rotateIndex, nextIds\)/.test(trayCode),
+  '刷新/排序后对账索引（不跳回第一位）'
+)
+// 守卫 7b · 同源要落到 renderTray 的**每一处**取值上：只断言文件里出现过 traySelectionAt
+// 是不够的（它可能被定义却没人用）。切片断言：标题只吃选中那一个快照，等级/图标都吃同一个 sel。
+const renderBody = trayCode.slice(trayCode.indexOf('function renderTray'), trayCode.indexOf('function updateTooltip'))
+ok(renderBody.length > 0, '守卫 7b 前置：能定位 renderTray 函数体')
+ok(/const sel = selection\(\)/.test(renderBody), 'renderTray 只取一次选中项 sel')
+ok(/trayTitle\(current \? \[current\] : \[\]/.test(renderBody), '标题只用选中项那一个快照（不是全部）')
+ok(/currentLevel = sel\.level/.test(renderBody), '等级来自同一个 sel')
+ok(/applyTrayIcon\(sel\.mark/.test(renderBody), '图标来自同一个 sel')
+
+// 守卫 8 · 图标供给必须是**全部** mark：只送主供应商的话，轮换到第二家时没有图标，
+// 状态栏会停在上一家的 logo（不抛不红，只是永远不同步）。
+const appCode = readFileSync(resolve(ROOT, 'src/renderer/src/App.tsx'), 'utf8')
+ok(
+  /new Set\(state\.snapshots\.map\(\(s\) => s\.mark\)/.test(appCode),
+  'App.tsx 为全部不同的 mark 供图（不是只给第一位）'
+)
+ok(!/\bprimaryMark\b/.test(appCode), '旧的「只渲染主供应商」路径已删除（留着会覆盖轮换图标）')
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`)
 process.exit(fail ? 1 : 0)

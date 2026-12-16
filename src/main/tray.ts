@@ -4,7 +4,14 @@ import type { ProviderSnapshot } from '../shared/types'
 import { formatPercent, windowPercent } from '../shared/percent'
 import { compactAmount, providerSummary, qualitySuffix, shortWindowLabel, trayTitle } from '../shared/tray-text'
 import type { Level } from '../shared/levels'
-import { badgeOf, paintBadge, trayIconKey, trayLevel, type BadgeShape } from './tray-badge'
+import { badgeOf, paintBadge, trayIconKey, type BadgeShape } from './tray-badge'
+import {
+  TRAY_ROTATE_MS,
+  advanceRotationIndex,
+  reconcileRotationIndex,
+  rotationIds,
+  traySelectionAt
+} from './tray-rotate'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 托盘（状态栏）
@@ -20,19 +27,28 @@ import { badgeOf, paintBadge, trayIconKey, trayLevel, type BadgeShape } from './
 
 let tray: Tray | null = null
 let toggleFn: () => void = () => {}
-let currentIconKey = ''
-let currentImage: Electron.NativeImage | null = null
 let lastTitle = ''
 let contextMenu: Menu | null = null
 const iconCache = new Map<string, Electron.NativeImage>()
 
-/** 渲染层送来的最新一份原始 PNG（等级变化时要拿它重画，不能只留 nativeImage） */
-let pendingIcon: { key: string; png1x: string; png2x: string } | null = null
-/** 当前等级与它对应的状态点形状（形状由 updateTray 推进，观测点要报等级本身） */
+/** 渲染层送来的全部供应商 logo（mark → 原始 PNG）。轮换时按 mark 取，缺了保留旧图标 */
+const iconData = new Map<string, { png1x: string; png2x: string }>()
+/** 当前等级与它对应的状态点形状（形状由 renderTray 推进，观测点要报等级本身） */
 let currentLevel: Level = 'ok'
 let currentBadge: BadgeShape = 'none'
 /** 真正落到托盘上的那份 = `${原始key}#${形状}`，两个都没变才跳过（避免状态栏闪烁） */
 let appliedIconKey = ''
+/** 最近一次真正设到托盘上的 mark（观测点用） */
+let currentIconKey = ''
+let currentImage: Electron.NativeImage | null = null
+
+/** 最近一次推送的快照 / 离线态：轮换定时器每次重画都要用最新的一份 */
+let lastSnapshots: ProviderSnapshot[] = []
+let lastOffline = false
+/** 轮换集合与索引：顺序 = 卡片顺序（用户拖拽排序即优先级），只含可展示的供应商 */
+let rotateIds: string[] = []
+let rotateIndex = 0
+let rotateTimer: NodeJS.Timeout | null = null
 
 function defaultIconPath(): string {
   const name = process.platform === 'win32' ? 'tray.ico' : 'trayTemplate.png'
@@ -63,6 +79,16 @@ export function createTray(onToggle: () => void, onRefresh: () => void, onLeftCl
     })
   }
   rebuildMenu(onRefresh)
+  // 状态栏每 6 秒轮换到下一位有数据的供应商（与悬浮球一致）。
+  // 单供应商时 advance 恒为 0，不会闪烁；集合由 updateTray 对账维护。
+  if (rotateTimer) clearInterval(rotateTimer)
+  rotateTimer = setInterval(() => {
+    if (rotateIds.length <= 1) return
+    rotateIndex = advanceRotationIndex(rotateIndex, rotateIds.length)
+    renderTray()
+  }, TRAY_ROTATE_MS)
+  // 不阻止进程退出：托盘刷新是 UI 的附属物，不该成为最后一个句柄
+  rotateTimer.unref()
   return tray
 }
 
@@ -89,20 +115,25 @@ export function trayInteractionMode(): 'click-toggle' | 'context-menu' {
 
 /**
  * 托盘图标：渲染层用 canvas 把供应商 logo 画成 template PNG（黑 + alpha）后送来。
- * key 用于去重（同一供应商不重复设置，避免状态栏闪烁）。
+ *
+ * 每份图标按 **mark** 存进 map（不是只留当前一份）：状态栏在多家供应商之间轮换，
+ * 轮换时不能再等一次 IPC。key 用于去重（同一 mark + 同一状态点不重复设置，避免闪烁）。
  *
  * ⚠ 去重键必须**把状态点形状并进去**：等级变了但 logo 还是同一个 mark，
  *   只按原始 key 去重会把换级后的图标整个吞掉（状态点永远停在旧等级）。
- *   所以原始 key 与形状分开记，形状由 updateTray 推进 —— 谁先到都能收敛。
+ *   所以原始 key 与形状分开记，形状由 renderTray 推进 —— 谁先到都能收敛。
  */
-export function setTrayIcon(key: string, png1x: string, png2x: string): void {
+export function setTrayIcon(mark: string, png1x: string, png2x: string): void {
   if (!tray) return
-  if (!key) return
-  if (key !== currentIconKey) {
-    currentIconKey = key
-    pendingIcon = { key, png1x, png2x }
-  }
-  applyTrayIcon()
+  if (!mark) return
+  iconData.set(mark, { png1x, png2x })
+  // 只有当前轮换到的那一位需要立刻重画；其余先存着，轮到它时再取
+  if (mark === selection().mark) applyTrayIcon(mark)
+}
+
+/** 当前轮换选中的那一位：标题 / 图标 / 等级的唯一来源 */
+function selection(): { id: string; mark?: string; level: Level } {
+  return traySelectionAt(lastSnapshots, rotateIds, rotateIndex)
 }
 
 /** 状态点叠到 logo 上：返回加了点的 BGRA 位图（template 图标只有 alpha 生效） */
@@ -116,16 +147,22 @@ function badgeBuffer(dataURL: string, size: number, shape: BadgeShape): Buffer |
 }
 
 /**
- * 把 pendingIcon 按当前等级画好并设到托盘上。原始 key 与形状**任一**变了才动手。
+ * 把某个 mark 的图标按当前等级画好并设到托盘上。原始 key 与形状**任一**变了才动手。
  * 两份 representation（1x 22 / 2x 44）各自从自己的 dataURL 出发 ——
  * 走 nativeImage.resize 会从高分那份缩下来，logo 会糊。
+ *
+ * 图标还没送到时**直接返回**：保留托盘上的旧图标，绝不置空
+ * （轮换先到、IPC 后到是常态；置空会看到状态栏闪一下空白）。
  */
-function applyTrayIcon(): void {
-  if (!tray || !pendingIcon) return
-  const cacheKey = trayIconKey(pendingIcon.key, currentBadge)
+function applyTrayIcon(mark: string): void {
+  if (!tray) return
+  const raw = iconData.get(mark)
+  if (!raw) return
+  const cacheKey = trayIconKey(mark, currentBadge)
   if (cacheKey === appliedIconKey) return
   const cached = iconCache.get(cacheKey)
   if (cached) {
+    currentIconKey = mark
     currentImage = cached
     appliedIconKey = cacheKey
     tray.setImage(cached)
@@ -133,22 +170,18 @@ function applyTrayIcon(): void {
   }
   // 'none'（ok 档）走原路径：同一个对象、同一份字节 —— 正常用量不该看到任何变化
   const plain = nativeImage.createEmpty()
-  if (pendingIcon.png1x) {
-    plain.addRepresentation({ scaleFactor: 1, width: 22, height: 22, dataURL: pendingIcon.png1x })
+  if (raw.png1x) {
+    plain.addRepresentation({ scaleFactor: 1, width: 22, height: 22, dataURL: raw.png1x })
   }
-  if (pendingIcon.png2x) {
-    plain.addRepresentation({ scaleFactor: 2, width: 44, height: 44, dataURL: pendingIcon.png2x })
+  if (raw.png2x) {
+    plain.addRepresentation({ scaleFactor: 2, width: 44, height: 44, dataURL: raw.png2x })
   }
-  if (plain.isEmpty()) {
-    currentIconKey = ''
-    pendingIcon = null
-    return
-  }
+  if (plain.isEmpty()) return
   let img = plain
   if (currentBadge !== 'none') {
     const marked = nativeImage.createEmpty()
     let ok = false
-    const reps: [number, number, string][] = [[1, 22, pendingIcon.png1x], [2, 44, pendingIcon.png2x]]
+    const reps: [number, number, string][] = [[1, 22, raw.png1x], [2, 44, raw.png2x]]
     for (const [scaleFactor, size, dataURL] of reps) {
       if (!dataURL) continue
       const buf = badgeBuffer(dataURL, size, currentBadge)
@@ -161,31 +194,38 @@ function applyTrayIcon(): void {
   }
   if (process.platform === 'darwin') img.setTemplateImage(true)
   iconCache.set(cacheKey, img)
+  currentIconKey = mark
   currentImage = img
   appliedIconKey = cacheKey
   tray.setImage(img)
 }
 
-export function updateTray(snapshots: ProviderSnapshot[], meta?: { offline?: boolean }): void {
+/**
+ * 重画状态栏：标题、等级、状态点、图标**全部来自同一个选中项**。
+ *
+ * 这是「A 的图标 + B 的数字」唯一的防线：任何一处另取数据源都会让两处信号打架。
+ */
+function renderTray(): void {
   if (!tray) return
-  const offline = !!meta?.offline
+  const sel = selection()
+  const current = lastSnapshots.find((s) => s.id === sel.id)
+  // 标题三平台都记（Windows 没有 setTitle，但 debug 观测不该依赖平台）
+  lastTitle = trayTitle(current ? [current] : [], lastOffline)
   if (process.platform === 'darwin') {
-    lastTitle = trayTitle(snapshots, offline)
     tray.setTitle(lastTitle, { fontType: 'monospacedDigit' })
   }
-  // 状态点跟着标题判同一个等级（两处信号不允许一个红一个绿）
-  const nextLevel = trayLevel(snapshots)
-  const nextBadge = badgeOf(nextLevel)
-  // ⚠ `currentLevel` 无条件更新：`trayBadgeInfo()` 报的就是它，写在条件里的话
-  //   一旦有人让两个等级共用一个形状（badgeOf 不再单射），观测点就会开始报过期值。
-  //   `applyTrayIcon` 只在形状真的变了时才动手 —— 它自己按 appliedIconKey 去重。
-  currentLevel = nextLevel
-  if (nextBadge !== currentBadge) {
-    currentBadge = nextBadge
-    applyTrayIcon()
-  }
+  // ⚠ `currentLevel` 无条件更新：`trayBadgeInfo()` 报的就是它。
+  //   `applyTrayIcon` 只在形状/ mark 真的变了时才动手 —— 它自己按 appliedIconKey 去重。
+  currentLevel = sel.level
+  currentBadge = badgeOf(sel.level)
+  applyTrayIcon(sel.mark ?? '')
+}
+
+/** tooltip 列全部供应商的完整明细（轮换只影响标题与图标，不改变这里） */
+function updateTooltip(): void {
+  if (!tray) return
   const lines: string[] = []
-  for (const s of snapshots) {
+  for (const s of lastSnapshots) {
     if (s.status === 'ok' && s.windows.length) {
       const detail =
         s.windows.length > 1
@@ -205,8 +245,21 @@ export function updateTray(snapshots: ProviderSnapshot[], meta?: { offline?: boo
       lines.push(`${s.name}: 无数据`)
     }
   }
-  if (offline) lines.unshift('⚠ 网络不可用，显示的是最后一次成功获取的数据')
+  if (lastOffline) lines.unshift('⚠ 网络不可用，显示的是最后一次成功获取的数据')
   tray.setToolTip(`BalanceDeck\n${lines.join('\n')}`)
+}
+
+export function updateTray(snapshots: ProviderSnapshot[], meta?: { offline?: boolean }): void {
+  if (!tray) return
+  lastSnapshots = snapshots
+  lastOffline = !!meta?.offline
+  const nextIds = rotationIds(snapshots)
+  // 先对账再替换：当前 id 仍在集合里就跟随它（刷新 / 拖拽排序不跳回第一位），
+  // 消失（删除 / 禁用 / 变成无数据）才回 0。
+  rotateIndex = reconcileRotationIndex(rotateIds, rotateIndex, nextIds)
+  rotateIds = nextIds
+  renderTray()
+  updateTooltip()
 }
 
 /** 测试观测点：最近一次计算的托盘标题（渲染层读不到，只能由主进程回传） */

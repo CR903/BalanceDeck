@@ -3087,5 +3087,50 @@ console.log('\nN. uitest 断言只许走轮询判据（不许单点取值）')
   )
 }
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// O. OpenCode 多实例：凭据只写实例命名空间
+//    （12-16-multi-provider-isolation-tray-rotate）
+//
+// 为什么是静态契约：ipc.ts 绑着 electron，纯 node 套件跑不起来；但「写全局键」
+// 这个回归恰恰是静默的（第二个实例覆盖第一个的会话）。把写入面的字符串钉死，
+// 至少在它被改回去时立刻红。
+// ═══════════════════════════════════════════════════════════════════════════════
+console.log('\nO. OpenCode 凭据按实例隔离（IPC / preload 静态契约）')
+{
+  const ipcCode = stripTsComments(read('src/main/ipc.ts'))
+  const preloadCode = stripTsComments(read('src/preload/index.ts'))
+  // 旧全局写入必须 0 处：多实例下写全局 = 覆盖所有实例共用的那一份
+  ok(!/setKey\('opencodeCookie'/.test(ipcCode), 'O1 ipc.ts 不再写全局 opencodeCookie')
+  ok(!/setExtra\('opencodeWorkspaceId'/.test(ipcCode), 'O2 ipc.ts 不再写全局 opencodeWorkspaceId')
+  ok(/\$\{instanceId\}:opencodeCookie/.test(ipcCode), 'O3 授权结果写入实例 cookie 命名空间')
+  ok(
+    /provider:\$\{instanceId\}:opencodeWorkspaceId/.test(ipcCode),
+    'O4 授权结果写入实例 workspace 命名空间'
+  )
+  ok(/provider:\$\{id\}:opencodeWorkspaceId/.test(ipcCode), 'O5 手动保存 workspace 写实例命名空间')
+  ok(/startOpencodeAuth\(instanceId\)/.test(ipcCode), 'O6 授权使用该实例的凭据与分区')
+  ok(/startOpencodeAuth: \(instanceId: string\)/.test(preloadCode), 'O7 preload 授权签名带实例 id')
+  ok(/openOpencodeConsole: \(instanceId: string\)/.test(preloadCode), 'O8 preload 打开控制台签名带实例 id')
+
+  // ── O9–O15：分区选择是「纯函数测得到算法、测不到用哪个边界调用」的那一类 ──
+  // authPartitionFor 本身有 N3j 覆盖，但「授权窗口真的挂到该分区」「适配器真的用解析后的
+  // 分区读窗口 / 自愈」只能静态断言（opencode-auth / opencode.ts 都 import electron）。
+  const authCode = stripTsComments(read('src/main/opencode-auth.ts'))
+  const ocCode = stripTsComments(read('src/main/adapters/opencode.ts'))
+  ok(/const partition = authPartitionFor\(instanceId\)/.test(authCode), 'O9 授权窗口用实例分区（不是唯一旧分区）')
+  ok(/runAuth\(partition\)/.test(authCode) && !/runAuth\(\s*\)/.test(authCode), 'O10 实例分区真的传进授权流程')
+  ok(/session\.fromPartition\(partition\)/.test(authCode), 'O11 授权会话来自该分区')
+  ok(/partition,\s*nodeIntegration/.test(authCode), 'O12 授权窗口 webPreferences 挂同一分区')
+  ok(/if \(!allowLegacyGlobal\) return own/.test(authCode), 'O13 多实例时分区选择不回落旧分区')
+  ok(/resolveReadPartition\(/.test(ocCode), 'O14 适配器读窗口走分区选择的单点定义')
+  ok(/readPartitionCookie\(partition\)/.test(ocCode), 'O15 适配器读的是解析后的分区')
+  ok(
+    /readLiveCookie\(cookieCred\.workspaceId, cookieCred\.partition\)/.test(ocCode),
+    'O16 自愈读同一个分区（不是另猜一个）'
+  )
+  ok(!/filter\(\(i\) => i\.protocol === 'opencode-go'\)\.length <= 1/.test(ipcCode), 'O17 旧全局判据只在 allowLegacyGlobalFor 一处')
+  ok(/provider:\$\{inst\.id\}:opencodeWorkspaceId/.test(ipcCode), 'O18 打开控制台读该实例的 workspace（不是全局那份）')
+}
+
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`)
 process.exit(fail === 0 ? 0 : 1)

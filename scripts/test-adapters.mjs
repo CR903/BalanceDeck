@@ -712,7 +712,7 @@ await check('M5 主路径无数据且无 groupId → 直接报错', {
 // ═══════════════════════════════════════════════════════════════════════════════
 console.log('\nN. 实例绑定与声明表边界')
 
-const { bindInstance } = await loadTs('src/main/adapters/bind-instance.ts')
+const { bindInstance, allowLegacyGlobalFor } = await loadTs('src/main/adapters/bind-instance.ts')
 const { opencodeAdapter } = await loadTs('src/main/adapters/opencode.ts')
 
 /** 代码协议的实例（这些协议不在声明表里，实例字面量手写） */
@@ -792,6 +792,189 @@ await bindInstance(multiKeyBase, codeInst({ id: 'inst-oc', protocol: 'opencode-g
   makeCtx({ key: 'sk-own-key', request: async () => ({ status: 200, text: '{}' }) })
 )
 eq(multiKeySeen, '["sk-own-key"]', 'N3b opencodeKeys 特例：实例 key 被包装成单元素数组（多账号协议）')
+
+// ── N3c~N3h：OpenCode 的全局单例凭据在实例绑定层的命名空间重定向 ─────────────
+//
+// 判据必须是「每个键各自的返回值」：共享 makeCtx 只有一个 key，重定向写错了也看不出来。
+// 下面这个 ctx 按 id 返回不同值，才能断言「私有键优先 / 单实例回退旧全局 / 多实例切断」。
+function makeScopedCtx({ keys = {}, extras = {}, onSetKey } = {}) {
+  return {
+    now: NOW,
+    getKey: async (id) => (id in keys ? keys[id] : null),
+    getExtra: async (k) => (k in extras ? extras[k] : null),
+    setKey: async (id, v) => onSetKey?.(id, v),
+    request: async () => ({ status: 200, text: '{}' })
+  }
+}
+
+/** 用一个探针基座读一组键；返回值的顺序就是 ops 的顺序 */
+async function readScoped({ ctx, ops, opts, instanceId = 'inst-oc' }) {
+  const out = []
+  const probe = {
+    id: 'scope',
+    name: 'Scope',
+    kind: 'coding',
+    builtin: true,
+    collect: async (c) => {
+      for (const [op, arg] of ops) {
+        if (op === 'getKey') out.push(await c.getKey(arg))
+        else if (op === 'getExtra') out.push(await c.getExtra(arg))
+        else if (op === 'setKey') await c.setKey?.(arg, 'NEW')
+      }
+      return officialSnap(identityOf({ id: 'scope', name: 'Scope', kind: 'coding', builtin: true }), c)
+    }
+  }
+  await bindInstance(probe, codeInst({ id: instanceId, protocol: 'opencode-go' }), opts).collect(ctx)
+  return out
+}
+
+const OC_OPS = [
+  ['getKey', 'opencodeCookie'],
+  ['getExtra', 'opencodeWorkspaceId'],
+  ['getExtra', 'opencodeActive'],
+  ['getKey', 'opencodeKeys']
+]
+const legacyStore = {
+  keys: { opencodeCookie: 'auth=legacy', opencodeKeys: '["legacy-key"]' },
+  extras: { opencodeWorkspaceId: 'wrk_legacy', opencodeActive: '2' }
+}
+const ownStore = {
+  keys: { 'inst-oc': 'sk-own', 'inst-oc:opencodeCookie': 'auth=own' },
+  extras: { 'provider:inst-oc:opencodeWorkspaceId': 'wrk_own', 'provider:inst-oc:opencodeActive': '1' }
+}
+
+eq(
+  await readScoped({
+    ctx: makeScopedCtx({
+      keys: { ...legacyStore.keys, ...ownStore.keys },
+      extras: { ...legacyStore.extras, ...ownStore.extras }
+    }),
+    ops: OC_OPS
+  }),
+  ['auth=own', 'wrk_own', '1', '["sk-own"]'],
+  'N3c 实例私有值优先：cookie / workspace / active / key 包全部读私有命名空间'
+)
+eq(
+  await readScoped({ ctx: makeScopedCtx(legacyStore), ops: OC_OPS }),
+  ['auth=legacy', 'wrk_legacy', '2', '["legacy-key"]'],
+  'N3d 单实例（未传 opts）：私有值缺失时回退旧全局值'
+)
+eq(
+  await readScoped({ ctx: makeScopedCtx(legacyStore), ops: OC_OPS, opts: { allowLegacyGlobal: false } }),
+  [null, null, null, null],
+  'N3e 多实例：旧全局 cookie / workspace / active / 多 key 包一律切断（绝不把 A 的会话给 B）'
+)
+eq(
+  await readScoped({
+    ctx: makeScopedCtx({ keys: { 'inst-oc': 'sk-own' } }),
+    ops: [['getKey', 'opencodeKeys']],
+    opts: { allowLegacyGlobal: false }
+  }),
+  ['["sk-own"]'],
+  'N3e2 多实例仍可用自己的 key（只是不落全局数组）'
+)
+
+let setKeySeen = null
+await readScoped({
+  ctx: makeScopedCtx({ onSetKey: (id, v) => (setKeySeen = `${id}=${v}`) }),
+  ops: [['setKey', 'opencodeCookie']]
+})
+eq(setKeySeen, 'inst-oc:opencodeCookie=NEW', 'N3f setKey 重定向：自愈只写实例命名空间，永不覆盖旧全局键')
+
+let scopeSeen = null
+const scopeProbe = {
+  id: 'scope',
+  name: 'Scope',
+  kind: 'coding',
+  builtin: true,
+  collect: async (c) => {
+    scopeSeen = c.credentialScope
+    return officialSnap(identityOf({ id: 'scope', name: 'Scope', kind: 'coding', builtin: true }), c)
+  }
+}
+await bindInstance(scopeProbe, codeInst({ id: 'inst-oc', protocol: 'opencode-go' }), {
+  allowLegacyGlobal: false
+}).collect(makeScopedCtx())
+eq(
+  scopeSeen,
+  { instanceId: 'inst-oc', allowLegacyGlobal: false },
+  'N3g 绑定层填写 credentialScope（适配器据此判断能否回退）'
+)
+
+// 判据纯函数 + 路由接线（纯函数测得到算法，测不到「路由有没有把它传下去」）
+eq(allowLegacyGlobalFor('opencode-go', [codeInst({ protocol: 'opencode-go' })]), true, 'N3h 同协议 1 个实例 → 允许回退')
+eq(
+  allowLegacyGlobalFor('opencode-go', [
+    codeInst({ id: 'a', protocol: 'opencode-go' }),
+    codeInst({ id: 'b', protocol: 'opencode-go' })
+  ]),
+  false,
+  'N3h2 同协议 2 个实例 → 严格隔离'
+)
+eq(
+  allowLegacyGlobalFor('opencode-go', [
+    codeInst({ id: 'a', protocol: 'opencode-go' }),
+    codeInst({ id: 'b', protocol: 'minimax' })
+  ]),
+  true,
+  'N3h3 不同协议不算同一组'
+)
+
+const { buildAdapters: buildForScope, CODE_ADAPTERS } = await loadTs('src/main/adapters/index.ts')
+const origMinimax = CODE_ADAPTERS.minimax
+let wiredScope = null
+CODE_ADAPTERS.minimax = {
+  id: 'scope-wire',
+  name: 'ScopeWire',
+  kind: 'token',
+  builtin: false,
+  collect: async (c) => {
+    wiredScope = c.credentialScope
+    return officialSnap(identityOf({ id: 'w', name: 'W', kind: 'token', builtin: false }), c)
+  }
+}
+try {
+  await buildForScope([
+    codeInst({ id: 'm1', protocol: 'minimax' }),
+    codeInst({ id: 'm2', protocol: 'minimax' })
+  ])[0].collect(makeScopedCtx())
+  eq(wiredScope, { instanceId: 'm1', allowLegacyGlobal: false }, 'N3i 路由层真的把多实例判据传下去')
+  await buildForScope([codeInst({ id: 'm3', protocol: 'minimax' })])[0].collect(makeScopedCtx())
+  eq(wiredScope, { instanceId: 'm3', allowLegacyGlobal: true }, 'N3i2 单实例路由传 true（升级无感）')
+} finally {
+  CODE_ADAPTERS.minimax = origMinimax
+}
+
+// ── N3j：授权分区的命名（opencode-partition.ts）──────────────────────────────
+// 共享分区是最隐蔽的串用：两个实例的 session cookie 由服务端每次响应轮换，
+// 后到的请求覆盖前一个 → 另一个实例「刚授权就失效」。
+const { LEGACY_AUTH_PARTITION, authPartitionFor } = await loadTs('src/main/opencode-partition.ts')
+eq(authPartitionFor(), LEGACY_AUTH_PARTITION, 'N3j 无实例 id → 旧分区（诊断路径零改动）')
+eq(authPartitionFor('opencode'), `${LEGACY_AUTH_PARTITION}:opencode`, 'N3j2 实例 id 拼在旧分区之后')
+eq(
+  authPartitionFor('inst:abc/def'),
+  `${LEGACY_AUTH_PARTITION}:inst_abc_def`,
+  'N3j3 清洗非法字符（多余冒号/斜杠会让 Electron 认成非法分区名）'
+)
+eq(authPartitionFor('inst:a') !== authPartitionFor('inst:b'), true, 'N3j4 不同实例必得不同分区（否则 session 互相覆盖）')
+
+// ── N3k：读窗口时到底用哪个分区（resolveReadPartition）──────────────────────
+// 纯命名测不到「有没有用对」：单实例要能继续用旧分区（升级无感），多实例绝不能。
+// electron 的 session 用替身（scripts/lib/electron-stub.mjs 的 cookieState）。
+console.log('\nN3k 分区选择（实例优先 / 单实例回退）')
+{
+  const { resolveReadPartition } = await loadTs('src/main/opencode-auth.ts', { alias })
+  const { cookieState } = await import('./lib/electron-stub.mjs')
+  const own = authPartitionFor('inst-oc')
+  cookieState.byPartition = {}
+  eq(await resolveReadPartition('inst-oc', true), LEGACY_AUTH_PARTITION, 'N3k 实例分区无会话 → 单实例回退旧分区')
+  eq(await resolveReadPartition('inst-oc', false), own, 'N3k2 多实例绝不回退旧分区')
+  cookieState.byPartition[own] = [{ name: 'auth', value: 'x', domain: 'opencode.ai' }]
+  eq(await resolveReadPartition('inst-oc', true), own, 'N3k3 实例分区有会话 → 用实例分区')
+  eq(await resolveReadPartition('inst-oc', false), own, 'N3k4 多实例仍用自己的分区')
+  eq(await resolveReadPartition(undefined, false), LEGACY_AUTH_PARTITION, 'N3k5 无实例 id（诊断）→ 旧分区')
+  cookieState.byPartition = {}
+}
 
 // N5~N7：声明表边界 —— MiniMax 为什么留在代码侧
 eq(PROTOCOLS.minimax, undefined, 'N5 MiniMax 不在声明表里（旧平台备用端点与 base_resp 无法声明）')
@@ -915,6 +1098,46 @@ eq((await providers.instanceInfo(kimiInst)).credentialSource, 'env', 'T13b 其�
 delete process.env.MOONSHOT_API_KEY
 eq((await providers.instanceInfo(kimiInst)).credentialSource, 'none', 'T13c 都没有 → none')
 eq((await providers.instanceInfo(claudeInst)).credentialSource, 'file', 'T13d 本机文件型数据源 → file')
+
+// ── OpenCode 控制台凭据：实例命名空间与单实例回退（ProviderInfo 侧）──
+//
+// 与采集层同一个判据（allowLegacyGlobalFor）：设置页回显的 cookieHint 必须和适配器
+// 实际读的那份一致，否则出现「设置页说已配置、采集却说没有」。
+await regStore.setKey('opencodeCookie', 'auth=legacy')
+await regStore.setExtra('opencodeWorkspaceId', 'wrk_legacy')
+const ocA = await providers.addInstance({ presetId: 'opencode' })
+const ocB = await providers.addInstance({ presetId: 'opencode' })
+eq(
+  (await providers.instanceInfo(ocA, { allowLegacyGlobal: true })).cookieHint,
+  '已配置·gacy',
+  'T13e 单实例：设置页仍回显旧全局 cookie 的尾 4 位'
+)
+eq(
+  (await providers.instanceInfo(ocA, { allowLegacyGlobal: false })).cookieHint,
+  undefined,
+  'T13f 多实例：旧全局 cookie 不再回显到任何实例'
+)
+await regStore.setKey(`${ocA.id}:opencodeCookie`, 'auth=ownA')
+await regStore.setExtra(`provider:${ocA.id}:opencodeWorkspaceId`, 'wrk_A')
+eq(
+  (await providers.instanceInfo(ocA, { allowLegacyGlobal: false })).cookieHint,
+  '已配置·ownA',
+  'T13g 实例私有 cookie 在隔离模式下仍然回显'
+)
+eq(
+  (await providers.listProviders())
+    .filter((p) => p.protocol === 'opencode-go')
+    .map((p) => p.cookieHint),
+  ['已配置·ownA', undefined],
+  'T13h listProviders 自算判据：两个 OpenCode 实例 → B 不继承旧全局值'
+)
+// 还原注册表与全局键：后面的排序/删除断言按实例集合计数
+await providers.removeInstance(ocA.id)
+await providers.removeInstance(ocB.id)
+eq(await regStore.getKey(`${ocA.id}:opencodeCookie`), null, 'T13i 删除实例时连同实例私有 cookie 清掉')
+eq(await regStore.getExtra(`provider:${ocA.id}:opencodeWorkspaceId`), null, 'T13i2 实例私有 workspace 一并清掉')
+await regStore.setKey('opencodeCookie', '')
+await regStore.setExtra('opencodeWorkspaceId', '')
 
 // ── 排序与删除 ──
 await providers.reorderInstances([customInst.id, ds1.id])

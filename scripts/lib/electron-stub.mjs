@@ -13,3 +13,25 @@ export const net = {
   /** 测试环境一律视为联网：离线路径由 net.ts 的 BALANCEDECK_FORCE_OFFLINE 开关覆盖 */
   isOnline: () => true
 }
+
+/**
+ * 授权分区的最小会话替身：`opencode-auth.resolveReadPartition` 只用
+ * `session.fromPartition(p).cookies.get({ domain })`。
+ * `cookieState` 由测试直接摆布，产品代码看不见它。
+ * 用 globalThis 挂一份：loadTs 会把替身**内联进每个 bundle**，模块级对象各是一份副本，
+ * 只有全局槽能在「测试进程」与「被打包的产品模块」之间共享。
+ */
+export const cookieState = (globalThis.__bdCookieState ??= { byPartition: {} })
+export const session = {
+  fromPartition: (partition) => ({
+    cookies: {
+      get: async ({ domain } = {}) => {
+        const all = cookieState.byPartition[partition] ?? []
+        return domain ? all.filter((c) => (c.domain || '').replace(/^\./, '') === domain) : all
+      }
+    }
+  })
+}
+
+/** opencode-auth 顶层 import 了它；纯 node 测试不构造窗口 */
+export class BrowserWindow {}

@@ -6,6 +6,7 @@ import {
   selectableProtocolById,
   type CatalogProtocol
 } from './adapters/protocols'
+import { allowLegacyGlobalFor } from './adapters/bind-instance'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 供应商实例注册表
@@ -331,6 +332,11 @@ export async function removeInstance(id: string): Promise<boolean> {
   await db().setExtra(`provider:${id}:baseUrl`, '')
   await db().setExtra(`provider:${id}:name`, '')
   await db().setKey(id, '')
+  // 实例私有的 OpenCode 会话 / workspace / 账号索引：删实例就该一起清掉
+  // （旧全局键**不动**：它们还承担单实例兼容与回滚）
+  await db().setKey(`${id}:opencodeCookie`, '')
+  await db().setExtra(`provider:${id}:opencodeWorkspaceId`, '')
+  await db().setExtra(`provider:${id}:opencodeActive`, '')
   return true
 }
 
@@ -434,17 +440,25 @@ function baseUrlHost(baseUrl: string): string {
   }
 }
 
-export async function instanceInfo(inst: ProviderInstance): Promise<ProviderInfo> {
+export interface InstanceInfoOptions {
+  /** 是否允许读旧版全局 OpenCode 凭据；缺省 true。判据见 allowLegacyGlobalFor */
+  allowLegacyGlobal?: boolean
+}
+
+export async function instanceInfo(inst: ProviderInstance, opts?: InstanceInfoOptions): Promise<ProviderInfo> {
   const preset = inst.presetId ? presetById(inst.presetId) : undefined
   const protocol = inst.protocol
   const custom = preset ? undefined : customProtocolById(protocol)
+  const allowLegacy = opts?.allowLegacyGlobal !== false
 
   let credentialSource: ProviderInfo['credentialSource'] = 'none'
   const saved = await db().getKey(inst.id)
   if (saved) credentialSource = 'saved'
   else if (hasEnvCredential(inst.presetId)) credentialSource = 'env'
   else if (preset?.localCredential) credentialSource = 'file'
-  else if (preset?.probeCredential) {
+  else if (preset?.probeCredential && allowLegacy) {
+    // 本机工具的全局凭据：多实例时采集层不会读它（见 bind-instance），
+    // 这里也不该宣称「自动读取」—— 否则设置页与实际采集各说各话
     try {
       if (await preset.probeCredential()) credentialSource = 'file'
     } catch {
@@ -452,15 +466,25 @@ export async function instanceInfo(inst: ProviderInstance): Promise<ProviderInfo
     }
   }
 
-  // OpenCode 协议支持控制台 cookie（百分比精度从整数提升到一位小数）
+  // OpenCode 协议支持控制台 cookie（百分比精度从整数提升到一位小数）。
+  // 与采集层同一套命名空间：实例私有键优先，只有单实例时才回退旧全局键
+  // （多实例回退会把 A 的会话显示在 B 的设置行上）。
   const supportsCookie = protocol === 'opencode-go'
   // 环境变量名统一由 scanner 的表拥有（这里曾内联读 process.env，与那张表重复）
-  const cookie = supportsCookie
-    ? ((await db().getKey('opencodeCookie')) ?? envValueFor('opencodeCookie') ?? '')
-    : ''
-  const workspaceId = supportsCookie
-    ? ((await db().getExtra('opencodeWorkspaceId')) ?? envExtraFor('opencodeWorkspaceId') ?? '')
-    : ''
+  const ownCookie = supportsCookie ? await db().getKey(`${inst.id}:opencodeCookie`) : null
+  const legacyCookie =
+    supportsCookie && allowLegacy
+      ? ((await db().getKey('opencodeCookie')) ?? envValueFor('opencodeCookie'))
+      : null
+  const cookie = ownCookie ?? legacyCookie ?? ''
+  const ownWorkspace = supportsCookie
+    ? await db().getExtra(`provider:${inst.id}:opencodeWorkspaceId`)
+    : null
+  const legacyWorkspace =
+    supportsCookie && allowLegacy
+      ? ((await db().getExtra('opencodeWorkspaceId')) ?? envExtraFor('opencodeWorkspaceId'))
+      : null
+  const workspaceId = ownWorkspace ?? legacyWorkspace ?? ''
 
   return {
     id: inst.id,
@@ -490,7 +514,9 @@ export async function instanceInfo(inst: ProviderInstance): Promise<ProviderInfo
 }
 
 export async function listProviders(): Promise<ProviderInfo[]> {
+  const list = await listInstances()
   const out: ProviderInfo[] = []
-  for (const inst of await listInstances()) out.push(await instanceInfo(inst))
+  // 与采集层同一个判据：同协议实例数 > 1 时旧全局凭据不参与任何实例
+  for (const inst of list) out.push(await instanceInfo(inst, { allowLegacyGlobal: allowLegacyGlobalFor(inst.protocol, list) }))
   return out
 }

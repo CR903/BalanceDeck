@@ -164,10 +164,14 @@ async function resolveKeys(ctx: CollectContext): Promise<KeyEntry[]> {
       // 配置损坏则忽略
     }
   }
-  const fromAuth = readGoKey()
-  if (fromAuth) push(fromAuth, 'auth.json')
-  const fromDb = await readDbCredentialKey()
-  if (fromDb) push(fromDb, '本机凭据')
+  // 本机工具的全局凭据只在「允许旧全局回退」时追加。多实例下它们属于整台机器，
+  // 无法归属到某个套餐 —— 混进来会让两个实例都显示同一把 key 的用量。
+  if (ctx.credentialScope?.allowLegacyGlobal !== false) {
+    const fromAuth = readGoKey()
+    if (fromAuth) push(fromAuth, 'auth.json')
+    const fromDb = await readDbCredentialKey()
+    if (fromDb) push(fromDb, '本机凭据')
+  }
   return out
 }
 
@@ -212,33 +216,55 @@ function readDshOcgoConfig(): { cookie?: string; workspaceId?: string } {
 }
 
 /**
+ * 该实例该读哪个授权分区：实例分区优先；单实例兼容时旧分区兜底。
+ * 规则本身在 opencode-auth.resolveReadPartition（适配器与诊断脚本共用一处）。
+ */
+async function effectivePartition(ctx: CollectContext): Promise<string> {
+  const { resolveReadPartition } = await import('../opencode-auth')
+  return resolveReadPartition(
+    ctx.credentialScope?.instanceId,
+    ctx.credentialScope?.allowLegacyGlobal !== false
+  )
+}
+
+/**
  * 解析控制台凭据。cookie 来源优先级：
  *   ① **授权分区的实时 cookie**（唯一可靠来源 —— 服务端每次响应都轮换 session，
  *      保存的副本必然过期）
  *   ② 设置中保存的 cookie / 环境变量 / dsh 插件配置（手动粘贴场景的兜底）
+ *
+ * 返回值带 `partition`：自愈时必须读同一个分区，否则「分区兜底拿到了 cookie、
+ * 自愈却去查实例空分区」会永远自愈失败。
  */
 async function resolveCookie(
   ctx: CollectContext
-): Promise<{ cookie: string; workspaceId: string } | null> {
-  const dsh = readDshOcgoConfig()
+): Promise<{ cookie: string; workspaceId: string; partition: string } | null> {
+  // 环境变量 / dsh 配置是整台机器共享的旧全局来源，多实例下不参与
+  const allowLegacy = ctx.credentialScope?.allowLegacyGlobal !== false
+  const dsh = allowLegacy ? readDshOcgoConfig() : {}
   const rawWid =
-    (await ctx.getExtra('opencodeWorkspaceId')) ?? process.env.OPENCODE_GO_WORKSPACE_ID ?? dsh.workspaceId ?? null
+    (await ctx.getExtra('opencodeWorkspaceId')) ??
+    (allowLegacy ? process.env.OPENCODE_GO_WORKSPACE_ID ?? dsh.workspaceId ?? null : null)
   const workspaceId = rawWid?.trim() || null
   if (!workspaceId) return null
+
+  const partition = await effectivePartition(ctx)
 
   // ① 授权分区实时 cookie（含轮换后的最新值）
   try {
     const { readPartitionCookie } = await import('../opencode-auth')
-    const live = await readPartitionCookie()
-    if (live) return { cookie: live, workspaceId }
+    const live = await readPartitionCookie(partition)
+    if (live) return { cookie: live, workspaceId, partition }
   } catch {
     // 分区不可用则走兜底
   }
 
   // ② 保存的 / 环境变量 / dsh 配置
-  const rawCookie = (await ctx.getKey('opencodeCookie')) ?? process.env.OPENCODE_GO_COOKIE ?? dsh.cookie ?? null
+  const rawCookie =
+    (await ctx.getKey('opencodeCookie')) ??
+    (allowLegacy ? process.env.OPENCODE_GO_COOKIE ?? dsh.cookie ?? null : null)
   const cookie = normalizeCookie(rawCookie)
-  return cookie ? { cookie, workspaceId } : null
+  return cookie ? { cookie, workspaceId, partition } : null
 }
 
 // ─── 本机 opencode.db ───────────────────────────────────────────────────────
@@ -649,7 +675,8 @@ export const opencodeAdapter: ProviderAdapter = {
         // 自愈：cookie 可能被服务端轮换。授权会话若还在，静默换用实时 cookie 并回写。
         try {
           const { readLiveCookie } = await import('../opencode-auth')
-          const live = await readLiveCookie(cookieCred.workspaceId)
+          // 与 resolveCookie 同一个分区（实例优先、单实例旧分区兜底）
+          const live = await readLiveCookie(cookieCred.workspaceId, cookieCred.partition)
           if (live && live !== cookieCred.cookie) {
             const r = await fetchUsageViaCookie(ctx, live, cookieCred.workspaceId)
             cookie = { windows: r.windows, raw: r.raw }
