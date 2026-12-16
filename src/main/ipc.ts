@@ -111,8 +111,12 @@ export function registerIpc(): void {
   ipcMain.handle('state:get', () => currentState())
 
   ipcMain.on('ui:collapse', () => {
-    dragStop()
+    // ⚠ 顺序不能反：dragStop 尾会调 dock.onDragStop() 启动贴边隐藏计时，而它只在
+    //   **收起态**（isActive）才生效。先 dragStop 再 setCollapsed 的话，计时在展开态
+    //   被清掉，随后 setCollapsed 的 resetToVisible 又清一次 → 回到岛后再也不自动
+    //   缩成水柱，必须先拖动一次才恢复。
     setCollapsed(true)
+    dragStop()
   })
   ipcMain.on('ui:expand', () => {
     dragStop()

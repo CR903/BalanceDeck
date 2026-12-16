@@ -1355,6 +1355,22 @@ ok(/dock\.onDragStop\(\)/.test(overlayCode), 'I3a dragStop 尾调 dock.onDragSto
 ok(/dock\.onDragStart\(\)/.test(overlayCode), 'I3b dragStart 头调 dock.onDragStart（与拖拽计时器互斥）')
 ok(/dock\.onDisplayChange\(\)/.test(overlayCode), 'I3c 显示器重定位处调 dock.onDisplayChange（重算偏移）')
 ok(/dock\.resetToVisible\(\)/.test(overlayCode), 'I3d 展开/收起切换调 dock.resetToVisible（不残留隐藏偏移）')
+// I3f：收起顺序回归（12-16 真机症状：详情 → 返回 → 收起后不自动缩成水柱，必须先拖一次）。
+// dragStop 尾的 dock.onDragStop() 只在 isActive()（= 已收起）时起隐藏计时；先 dragStop
+// 再 setCollapsed 的话，计时在展开态被拒绝，setCollapsed 的 resetToVisible 又清一次。
+{
+  const collapseAt = ipcCode.indexOf("ipcMain.on('ui:collapse'")
+  const expandAt = ipcCode.indexOf("ipcMain.on('ui:expand'", collapseAt)
+  const collapseHandler =
+    collapseAt >= 0 ? ipcCode.slice(collapseAt, expandAt > collapseAt ? expandAt : collapseAt + 400) : ''
+  ok(collapseHandler.length > 0, 'I3f 前置：找得到 ui:collapse handler（下面的顺序断言不能空洞通过）')
+  const collapsePos = collapseHandler.indexOf('setCollapsed(true)')
+  const dragStopPos = collapseHandler.indexOf('dragStop()')
+  ok(
+    collapsePos >= 0 && dragStopPos > collapsePos,
+    'I3f ui:collapse 先 setCollapsed(true) 再 dragStop()（反了则隐藏计时在展开态被清掉，回岛不自动缩柱）'
+  )
+}
 ok(/function tickCursorWatch/.test(overlayCode), 'I3e 前置：找得到 tickCursorWatch（下面的调用形状断言不能空洞通过）')
 ok(
   /cursorInsideHit\(cursor,\s*b,\s*peekOverride/.test(overlayCode),
