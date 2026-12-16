@@ -12,6 +12,11 @@
 //   B. APPLE_KEY_ID + APPLE_KEY_ISSUER_ID + APPLE_KEY_PATH（App Store Connect API .p8）
 
 import { spawnSync, spawn } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** 本机是否装了可用于分发的证书（Developer ID Application，不是 Apple Development） */
 function hasDeveloperIdCert() {
@@ -37,12 +42,57 @@ function notaryCreds() {
   return { mode: null, missing: missing(password) }
 }
 
+/**
+ * 本地已解包的 Electron 目录（electron 包 postinstall 的产物）。
+ *
+ * electron-builder 默认会按平台/架构重新下载 Electron zip；网络慢时就是那条
+ * `Timeout awaiting 'request' for 600000ms`。本地 dist 与 electron 版本一致时
+ * 直接交给它的 `electronDist`，整次下载都省掉。
+ *
+ * 版本必须逐字相等：旧 dist 冒充新 electron 会让产物与 package.json 不符。
+ */
+function localElectronDist() {
+  const pkgPath = join(projectRoot, 'node_modules', 'electron', 'package.json')
+  const distDir = join(projectRoot, 'node_modules', 'electron', 'dist')
+  if (!existsSync(pkgPath) || !existsSync(join(distDir, 'Electron.app'))) return null
+  try {
+    const version = JSON.parse(readFileSync(pkgPath, 'utf8')).version
+    const distVersion = existsSync(join(distDir, 'version'))
+      ? readFileSync(join(distDir, 'version'), 'utf8').trim()
+      : ''
+    return version && distVersion === version ? distDir : null
+  } catch {
+    return null
+  }
+}
+
 const certified = hasDeveloperIdCert()
 const notary = notaryCreds()
 
-const args = ['--mac', ...process.argv.slice(2)]
+const rawArgs = process.argv.slice(2)
+const explicitDist = rawArgs.some((a) => a.startsWith('--config.electronDist'))
+// 本机 dist 只覆盖「当前主机平台与架构」：交叉构建（--arm64 / --universal）必须下载。
+const targetArch = rawArgs.includes('--arm64') ? 'arm64' : rawArgs.includes('--x64') ? 'x64' : process.arch
+const archMatches = targetArch === process.arch && !rawArgs.includes('--universal')
+const localDist = !explicitDist && archMatches ? localElectronDist() : null
+const args = ['--mac', ...rawArgs]
+if (localDist) {
+  // spawn(..., { shell: true }) 下带空格的路径必须自己加引号
+  const distArg = `--config.electronDist=${localDist}`
+  args.push(/\s/.test(distArg) ? `"${distArg}"` : distArg)
+}
 
 console.log('── dist-mac 环境检查 ──────────────────────────────')
+if (localDist) {
+  console.log('Electron：使用本地 node_modules/electron/dist（跳过下载）')
+} else if (explicitDist) {
+  console.log('Electron：使用命令行指定的 electronDist')
+} else if (!archMatches) {
+  console.log(`Electron：目标架构 ${targetArch} 与本机 ${process.arch} 不同 → 将下载对应发行包`)
+} else {
+  console.log('Electron：本地无匹配的解包产物 → 将从网络下载')
+  console.log('          慢/超时可设 ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/')
+}
 if (certified) {
   console.log('签名：发现 Developer ID Application 证书 → 将自动签名')
 } else {
