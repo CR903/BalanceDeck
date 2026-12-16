@@ -126,6 +126,9 @@ alignSeries(nodes, localNodes): { timeline, srv, loc } // 按 alignKey 并集对
 | `auth` | 旧控制台遗留，仍在但新站**不认** |
 | `__Host-console_session` | 新控制台的会话凭据 |
 
+⚠ **新登录可能只发 `__Host-console_session`、不发 `auth`**（2026-12-16 真机实测：Gmail 实例登录后分区里只有新站 cookie，旧判据「必须有 auth」让授权轮询永远拿不到 cookie，用户停在 console 页面没反应）。
+凭据判据必须两者都认：`opencode-cookie.ts` 的 `buildCookieHeader` / `normalizeCookie` 是单点，别再写「只认 auth」的第二份。
+
 `org` / `workspace` id 通过**请求头 `x-org-id` 传，不是路径段**。
 两种 id 前缀都合法（bundle 校验规则 `/^(org_|wrk_)/`）：实测同一账号下
 `wrk_…`（Default）与 `org_…`（Personal）并存。**`opencodeWorkspaceId` 存的值继续有效，

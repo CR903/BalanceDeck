@@ -9,6 +9,7 @@ import {
   findOrgId
 } from './adapters/opencode-console-api'
 import { authPartitionFor, LEGACY_AUTH_PARTITION } from './opencode-partition'
+import { buildCookieHeader } from './adapters/opencode-cookie'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // OpenCode 网页授权：内嵌浏览器窗口登录 → 自动抓取控制台 cookie + workspace id
@@ -64,20 +65,6 @@ export function isOpencodeAuthRunning(): boolean {
 /** 从任意文本里找 org/workspace id（`org_` 与 `wrk_` 两种前缀都认） */
 function findWorkspaceId(text: string): string | null {
   return findOrgId(text)
-}
-
-/**
- * 把分区里的 cookie 拼成控制台请求头。
- * 只取 `opencode.ai` 域（排除 `auth.opencode.ai` 等子域），但**保留该域全部 cookie** ——
- * 浏览器就是全发的；只留 auth 会在站点新增依赖 cookie 时失效。
- */
-function buildCookieHeader(cookies: { name: string; value: string; domain?: string }[]): string | null {
-  const relevant = cookies.filter((c) => {
-    const d = (c.domain || '').replace(/^\./, '')
-    return d === 'opencode.ai' && !!c.name && !!c.value
-  })
-  if (!relevant.some((c) => c.name === 'auth')) return null
-  return relevant.map((c) => `${c.name}=${c.value}`).join('; ')
 }
 
 /**

@@ -17,7 +17,8 @@
 
 import { loadTs } from './lib/load-ts.mjs'
 
-const { parseGoStatus, WINDOW_NAMES, windowStartIso } = await loadTs('src/main/adapters/opencode-cookie.ts')
+const { parseGoStatus, WINDOW_NAMES, windowStartIso, normalizeCookie, buildCookieHeader } =
+  await loadTs('src/main/adapters/opencode-cookie.ts')
 const {
   parseModelsResponse,
   parseCostByDay,
@@ -480,6 +481,36 @@ console.log('\nN. seriesRequestOf —— 窗口 → 时序请求口径（since �
 
   // rolling 缺官方起点 → null（宁可不给，也不拿 24h 冒充 5 小时）
   eq(seriesRequestOf('rolling', {}), null, 'N5 rolling 缺起点 → null')
+}
+
+console.log('\nO. 会话 cookie 识别（新站 __Host-console_session / 旧站 auth）')
+{
+  // 2026-12-16 真机：新登录只发 __Host-console_session，旧判据「必须有 auth」让
+  // 一键授权永远停在 console 页面。下面两条是那个 bug 的正向判据。
+  const c = (name, value, domain = 'opencode.ai') => ({ name, value, domain })
+  eq(
+    buildCookieHeader([c('__Host-console_session', 's1'), c('oc_vid', 'v1')]),
+    '__Host-console_session=s1; oc_vid=v1',
+    'O1 只有新站会话 cookie 也能拼出请求头'
+  )
+  eq(buildCookieHeader([c('auth', 'a1')]), 'auth=a1', 'O2 旧站 auth 仍兼容')
+  eq(buildCookieHeader([c('oc_vid', 'v1')]), null, 'O3 没有会话 cookie → null')
+  eq(
+    buildCookieHeader([c('__Host-console_session', 's1', '.opencode.ai')]),
+    '__Host-console_session=s1',
+    'O4 父域 cookie（.opencode.ai）也带上'
+  )
+  eq(buildCookieHeader([c('__Host-console_session', 's1', 'auth.opencode.ai')]), null, 'O5 其它子域排除')
+  ok(
+    (normalizeCookie('__Host-console_session=s1') ?? '').includes('__Host-console_session=s1'),
+    'O6 normalizeCookie 接受新站会话 cookie'
+  )
+  ok((normalizeCookie('auth=a1') ?? '').includes('auth=a1'), 'O7 normalizeCookie 仍接受 auth')
+  eq(normalizeCookie('oc_vid=v1'), null, 'O8 normalizeCookie 无会话 cookie → null')
+  ok(
+    (normalizeCookie('bare-token-123') ?? '').includes('auth=bare-token-123'),
+    'O9 裸 token 仍补成 auth（手动粘贴旧用法不变）'
+  )
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`)

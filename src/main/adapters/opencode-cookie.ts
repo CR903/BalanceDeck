@@ -236,12 +236,43 @@ export function parseGoStatus(body: unknown, nowMs: number): GoStatusParse {
 // ─── Cookie 规范化（移植自 dsh-opencode-go-usage/src/config.ts）──────────────
 
 /**
+ * 会话 cookie 的名字：新控制台是 `__Host-console_session`，旧站遗留 `auth`。
+ *
+ * ⚠ 2026-12-16 实测：新登录**只发 `__Host-console_session`**，不再发 `auth`。
+ *   旧判据「必须有 auth」让一键授权永远拿不到 cookie（用户登录后停在 console 页
+ *   没反应），详情页也读不到会话。两者必须都认，且新站那个优先。
+ */
+const SESSION_COOKIE_NAMES = ['__Host-console_session', 'auth'] as const
+
+/** 一组 cookie（Electron `cookies.get()` 的形状）里有没有可用的会话 cookie */
+function hasSessionCookie(names: Iterable<string>): boolean {
+  for (const n of names) if ((SESSION_COOKIE_NAMES as readonly string[]).includes(n)) return true
+  return false
+}
+
+/**
+ * 把分区里的 cookie 拼成控制台请求头。
+ * 只取 `opencode.ai` 域（排除 `auth.opencode.ai` 等子域），但**保留该域全部 cookie** ——
+ * 浏览器就是全发的；只留会话 cookie 会在站点新增依赖 cookie 时失效。
+ *
+ * 返回 null 的唯一理由：连一个会话 cookie 都没有（没登录 / 分区不对）。
+ */
+export function buildCookieHeader(cookies: { name: string; value: string; domain?: string }[]): string | null {
+  const relevant = cookies.filter((c) => {
+    const d = (c.domain || '').replace(/^\./, '')
+    return d === 'opencode.ai' && !!c.name && !!c.value
+  })
+  if (!hasSessionCookie(relevant.map((c) => c.name))) return null
+  return relevant.map((c) => `${c.name}=${c.value}`).join('; ')
+}
+
+/**
  * 规范化用户粘贴或抓取到的 cookie：
- *  - 解析所有 `name=value` 段（保留全部有效 cookie —— 浏览器就是全发的，
- *    只留 auth/oc_locale 会在站点新增依赖 cookie 时失效）
- *  - 定位 `auth=` 段（顺序无关）；裸 token 自动补 `auth=`
+ *  - 解析所有 `name=value` 段（保留全部有效 cookie）
+ *  - 认会话 cookie：`__Host-console_session`（新站）或 `auth`（旧站）；
+ *    裸 token 自动补成 `auth=`
  *  - `oc_locale` 非法/缺失时补 `en`
- *  - 无 auth 段返回 null（拒绝持久化坏 cookie）
+ *  - 两种会话 cookie 都没有 → null（拒绝持久化坏 cookie）
  */
 export function normalizeCookie(input: string | undefined | null): string | null {
   if (!input) return null
@@ -261,12 +292,12 @@ export function normalizeCookie(input: string | undefined | null): string | null
     pairs.set(name, value)
   }
 
-  // 裸 token（无 '=' 且长度足够）视为 auth 值
-  if (!pairs.has('auth')) {
+  // 裸 token（无 '=' 且长度足够）视为旧站 auth 值
+  if (!hasSessionCookie(pairs.keys())) {
     const bare = segments.find((s) => !s.includes('=') && s.length >= 8)
     if (bare) pairs.set('auth', bare)
   }
-  if (!pairs.has('auth') || !pairs.get('auth')) return null
+  if (!hasSessionCookie(pairs.keys())) return null
 
   const locale = pairs.get('oc_locale')
   if (!locale || !/^[A-Za-z]{2,3}$/.test(locale)) pairs.set('oc_locale', 'en')
@@ -307,7 +338,7 @@ export async function fetchUsageViaCookie(
   timeoutMs = 12_000
 ): Promise<CookieFetchResult> {
   const normalized = normalizeCookie(cookie)
-  if (!normalized) throw new Error('Cookie 格式无效：未找到 auth= 段')
+  if (!normalized) throw new Error('Cookie 格式无效：未找到会话 cookie（__Host-console_session 或 auth）')
   const orgId = workspaceID.trim()
   if (!orgId) throw new Error('未配置 Workspace ID（请重新授权以自动发现）')
 
